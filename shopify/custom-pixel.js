@@ -3,7 +3,7 @@
 // Kundens privatliv: Tilladelse = Påkrævet, Analyse + Markedsføring. Datasalg: "Data indsamlet kvalificerer ikke som datasalg".
 // Shopify indlæser først pixelen, når kunden har givet samtykke. Uden samtykke sættes ingen cookie og intet sendes.
 
-const KS_ENDPOINT = "https://ks.osterreich.dk"; // collectorens domæne (CNAME til Vercel)
+const KS_ENDPOINT = "https://klikspor-dashboard.vercel.app"; // fælles collector for alle shops
 const KS_SHOP_KEY = "INDSÆT-SHOP-KEY";           // fra ks.shops.shop_key
 
 const VID = "_ks_vid";              // besøgs-id, 13 måneder (Safari forkorter til 7 dage / 24 timer)

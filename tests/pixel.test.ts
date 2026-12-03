@@ -23,7 +23,7 @@ function sandbox(landing: { href: string; referrer: string }, cookies: Record<st
     customerPrivacy: { analyticsProcessingAllowed: true, marketingAllowed: true },
   };
   const fetch = async (url: string, o: { body: string }) => {
-    sent.push({ path: url.replace("https://ks.osterreich.dk", ""), body: JSON.parse(o.body) });
+    sent.push({ path: url.replace(/^https:\/\/[^/]+/, ""), body: JSON.parse(o.body) });
     return new Response(null, { status: 204 });
   };
   const run = new Function("init", "analytics", "browser", "fetch", "crypto", src + "\n;return () => queue;");

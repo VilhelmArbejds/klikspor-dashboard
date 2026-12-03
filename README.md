@@ -28,8 +28,8 @@ Shopify-webhooks + natlig sync (/api/cron/sync) → ks.orders, ks.refunds, ks.re
 2. `npm install` og `npm run migrate` (opretter tabellerne i schemaet `ks`).
 3. `npm run shopify:setup` tjekker adgangen, viser `shop_key`, henter ordrer og afstemmer mod Shopify.
 4. **Vercel:** importér repoet, sæt de samme miljøvariabler (undtagen `DIRECT_URL`), deploy. Regionen er Frankfurt (`vercel.json`).
-5. **Domæne:** tilføj `ks.osterreich.dk` i Vercel → Domains, og opret den CNAME-post, Vercel viser, hos one.com.
-6. `npm run shopify:setup -- https://ks.osterreich.dk` opretter webhooks.
+5. `npm run shopify:setup -- https://klikspor-dashboard.vercel.app` opretter webhooks.
+6. Collectoren er fælles for alle shops (`klikspor-dashboard.vercel.app`, senere et Klikspor-domæne). Et subdomæne på shoppens eget domæne (CNAME) er ikke nødvendigt.
 7. **Pixel:** Shopify → Indstillinger → Kundehændelser → *Tilføj tilpasset pixel* "Klikspor". Indsæt `shopify/custom-pixel.js` med jeres `shop_key`. Kundens privatliv: *Påkrævet*, Analyse + Markedsføring. Gem og *Forbind*.
 8. **Tema:** opret snippet `klikspor-cart` med indholdet af `shopify/klikspor-cart.liquid`, og indsæt `{% render 'klikspor-cart' %}` lige før `</body>` i `layout/theme.liquid`.
 
