@@ -1,0 +1,133 @@
+import type { Db } from "./db";
+import type { Shop } from "./collect";
+import { classify, CHANNELS, type Channel } from "./channels";
+import { attribute, buildJourney, daysToPurchase, MODEL_IDS, type Credit, type JourneyTouch, type ModelId } from "./attribution";
+
+export interface OrderReport {
+  order_id: string;
+  order_name: string;
+  created_at: Date;
+  net_ex_vat: number;
+  is_test: boolean;
+  link_methods: string[];
+  linked: boolean;
+  journey: JourneyTouch[];
+  days: number | null;
+  credits: Record<ModelId, Credit[]>;
+  shopify_journey: unknown;
+}
+
+interface OrderRow {
+  order_id: string;
+  order_name: string;
+  created_at: Date | string;
+  net: string | number;
+  is_test: boolean;
+  shopify_journey: unknown;
+}
+interface TouchRow {
+  visitor_id: string;
+  occurred_at: Date | string;
+  utm_source: string | null;
+  utm_medium: string | null;
+  click_id_types: string[];
+  aff_params: Record<string, string> | string;
+  referrer_host: string | null;
+}
+
+/**
+ * Alle gyldige ordrer i perioden (ikke annulleret, rigtig salgskanal) med rejse og fordeling pr. model.
+ * Beløbet er nettosalg ekskl. moms og fragt efter alle refusioner.
+ */
+export async function orderReports(
+  db: Db,
+  shop: Shop,
+  from: Date,
+  to: Date,
+  opts: { includeTest?: boolean } = {},
+): Promise<OrderReport[]> {
+  const includeTest = !!opts.includeTest;
+  const orders = await db.query<OrderRow>(
+    `select o.order_id, o.order_name, o.created_at, o.is_test, o.shopify_journey,
+            o.gross_ex_vat - o.discounts_ex_vat - coalesce((select sum(returns_ex_vat) from ks.refunds r
+              where r.shop_id = o.shop_id and r.order_id = o.order_id), 0) as net
+     from ks.orders o
+     where o.shop_id = $1 and o.created_at >= $2 and o.created_at < $3
+       and o.cancelled_at is null and o.source_name = any($4::text[]) and ($5 or not o.is_test)
+     order by o.created_at desc, o.order_id desc`,
+    [shop.id, from.toISOString(), to.toISOString(), shop.order_sources, includeTest],
+  );
+  if (!orders.length) return [];
+  const ids = orders.map((o) => o.order_id);
+  const links = await db.query<{ order_id: string; visitor_id: string; method: string }>(
+    `select order_id, visitor_id, method from ks.order_links where shop_id = $1 and order_id = any($2::text[])`,
+    [shop.id, ids],
+  );
+  const vids = [...new Set(links.map((l) => l.visitor_id))];
+  const earliest = new Date(Math.min(...orders.map((o) => new Date(o.created_at).getTime())) - shop.lookback_days * 86_400_000);
+  const touches = vids.length
+    ? await db.query<TouchRow>(
+        `select visitor_id, occurred_at, utm_source, utm_medium, click_id_types, aff_params, referrer_host
+         from ks.touchpoints
+         where shop_id = $1 and visitor_id = any($2::text[]) and occurred_at >= $3 and occurred_at < $4 and ($5 or not is_test)`,
+        [shop.id, vids, earliest.toISOString(), to.toISOString(), includeTest],
+      )
+    : [];
+  const byVisitor = new Map<string, JourneyTouch[]>();
+  for (const t of touches) {
+    const channel: Channel | null = classify(
+      {
+        utm_source: t.utm_source,
+        utm_medium: t.utm_medium,
+        click_id_types: t.click_id_types,
+        aff_params: typeof t.aff_params === "string" ? JSON.parse(t.aff_params) : t.aff_params,
+        referrer_host: t.referrer_host,
+      },
+      shop.own_hosts,
+    );
+    const list = byVisitor.get(t.visitor_id) ?? [];
+    list.push({ channel: channel ?? CHANNELS.direct, at: new Date(t.occurred_at) });
+    byVisitor.set(t.visitor_id, list);
+  }
+  return orders.map((o) => {
+    const at = new Date(o.created_at);
+    const own = links.filter((l) => l.order_id === o.order_id);
+    const visitorTouches = [...new Set(own.map((l) => l.visitor_id))].flatMap((v) => byVisitor.get(v) ?? []);
+    const journey = buildJourney(visitorTouches, at, shop.lookback_days);
+    const linked = own.length > 0;
+    const credits = Object.fromEntries(MODEL_IDS.map((m) => [m, attribute(journey, m, linked)])) as Record<ModelId, Credit[]>;
+    return {
+      order_id: o.order_id,
+      order_name: o.order_name,
+      created_at: at,
+      net_ex_vat: Math.round(Number(o.net) * 100) / 100,
+      is_test: o.is_test,
+      link_methods: own.map((l) => l.method).sort(),
+      linked,
+      journey,
+      days: daysToPurchase(journey, at),
+      credits,
+      shopify_journey: o.shopify_journey,
+    };
+  });
+}
+
+export interface ChannelTotal {
+  channel: Channel;
+  orders: number;
+  net: number;
+}
+
+/** Summerer ordrerne pr. kanal for én model. Summen er altid lig ordrernes samlede antal og beløb. */
+export function channelTotals(reports: OrderReport[], model: ModelId): ChannelTotal[] {
+  const acc = new Map<string, ChannelTotal>();
+  for (const r of reports) {
+    for (const c of r.credits[model]) {
+      const t = acc.get(c.channel.id) ?? { channel: c.channel, orders: 0, net: 0 };
+      t.orders += c.weight;
+      t.net += c.weight * r.net_ex_vat;
+      acc.set(c.channel.id, t);
+    }
+  }
+  return [...acc.values()].sort((a, b) => b.net - a.net);
+}

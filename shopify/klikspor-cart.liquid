@@ -1,0 +1,44 @@
+{% comment %}
+  Klikspor v1: lægger besøgs-id'et (_ks_vid) på kurven som skjult attribut, så ordren kan kobles,
+  selv hvis pixelens checkout_completed ikke når frem. Kører kun med samtykke (Analyse + Markedsføring).
+  Gem som snippets/klikspor-cart.liquid og indsæt {% render 'klikspor-cart' %} lige før </body> i layout/theme.liquid.
+{% endcomment %}
+<script>
+(function () {
+  var KEY = "ks_cart_vid";
+  function readVid() {
+    var m = document.cookie.match(/(?:^|;\s*)_ks_vid=([A-Za-z0-9_-]{8,64})/);
+    return m ? m[1] : null;
+  }
+  function allowed() {
+    var p = window.Shopify && window.Shopify.customerPrivacy;
+    return !!(p && p.analyticsProcessingAllowed() && p.marketingAllowed());
+  }
+  function sync(tries) {
+    if (!allowed()) return;
+    var vid = readVid();
+    if (!vid) {
+      // Pixelen sætter cookien asynkront; prøv igen lidt senere.
+      if (tries < 5) setTimeout(function () { sync(tries + 1); }, 1500);
+      return;
+    }
+    try { if (sessionStorage.getItem(KEY) === vid) return; } catch (e) {}
+    fetch("/cart/update.js", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ attributes: { _ks_vid: vid } })
+    }).then(function (r) {
+      if (r.ok) { try { sessionStorage.setItem(KEY, vid); } catch (e) {} }
+    }).catch(function () {});
+  }
+  function start() {
+    window.Shopify.loadFeatures([{ name: "consent-tracking-api", version: "0.1" }], function (err) {
+      if (err) return;
+      sync(0);
+      document.addEventListener("visitorConsentCollected", function () { sync(0); });
+    });
+  }
+  if (window.Shopify && window.Shopify.loadFeatures) start();
+  else document.addEventListener("DOMContentLoaded", function () { if (window.Shopify && window.Shopify.loadFeatures) start(); });
+})();
+</script>

@@ -1,0 +1,354 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { Db } from "./db";
+import { recordLink, type Shop } from "./collect";
+
+export const API_VERSION = "2026-10";
+
+export interface ShopifyCreds {
+  shop: string; // xxx.myshopify.com
+  clientId: string;
+  clientSecret: string;
+}
+
+export function credsFromEnv(): ShopifyCreds {
+  const shop = process.env.SHOPIFY_SHOP;
+  const clientId = process.env.SHOPIFY_CLIENT_ID;
+  const clientSecret = process.env.SHOPIFY_CLIENT_SECRET;
+  if (!shop || !clientId || !clientSecret) throw new Error("SHOPIFY_SHOP, SHOPIFY_CLIENT_ID og SHOPIFY_CLIENT_SECRET skal være sat");
+  return { shop: shop.replace(/^https?:\/\//, "").replace(/\/$/, ""), clientId, clientSecret };
+}
+
+/* ---------- Adgang: client credentials grant (apps fra Dev Dashboard) ---------- */
+
+let token: { value: string; until: number } | null = null;
+
+export async function accessToken(c: ShopifyCreds): Promise<string> {
+  if (token && Date.now() < token.until) return token.value;
+  const res = await fetch(`https://${c.shop}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams({ grant_type: "client_credentials", client_id: c.clientId, client_secret: c.clientSecret }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string; error_description?: string };
+  if (!res.ok || !body.access_token) {
+    throw new Error(`Shopify-token fejlede (${res.status}): ${body.error_description ?? body.error ?? "ukendt fejl"}`);
+  }
+  const ttl = Math.max(60, (body.expires_in ?? 3600) - 120);
+  token = { value: body.access_token, until: Date.now() + ttl * 1000 };
+  return token.value;
+}
+
+export async function gql<T>(c: ShopifyCreds, query: string, variables: Record<string, unknown> = {}): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`https://${c.shop}/admin/api/${API_VERSION}/graphql.json`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-shopify-access-token": await accessToken(c) },
+      body: JSON.stringify({ query, variables }),
+    });
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+      continue;
+    }
+    const body = (await res.json().catch(() => ({}))) as { data?: T; errors?: { message: string; extensions?: { code?: string } }[] };
+    const throttled = body.errors?.some((e) => e.extensions?.code === "THROTTLED");
+    if (throttled && attempt < 3) {
+      await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt));
+      continue;
+    }
+    if (!res.ok || body.errors?.length) {
+      throw new Error(`Shopify GraphQL (${res.status}): ${body.errors?.map((e) => e.message).join("; ") ?? "ukendt fejl"}`);
+    }
+    return body.data as T;
+  }
+}
+
+/* ---------- Ordrer ---------- */
+
+const M = "shopMoney { amount }";
+export const ORDER_FIELDS = `
+  legacyResourceId name createdAt updatedAt cancelledAt test sourceName
+  displayFinancialStatus currencyCode taxesIncluded tags discountCodes
+  customAttributes { key value }
+  totalPriceSet { ${M} }
+  lineItems(first: 250) { nodes { isGiftCard originalTotalSet { ${M} } totalDiscountSet { ${M} } taxLines { priceSet { ${M} } } } }
+  shippingLines(first: 10) { nodes { discountedPriceSet { ${M} } taxLines { priceSet { ${M} } } } }
+  refunds { legacyResourceId createdAt refundLineItems(first: 250) { nodes { subtotalSet { ${M} } totalTaxSet { ${M} } lineItem { isGiftCard } } } }
+`;
+const JOURNEY_FIELDS = `
+  customerJourneySummary {
+    ready daysToConversion
+    firstVisit { occurredAt source sourceType referrerUrl utmParameters { source medium campaign } }
+    lastVisit { occurredAt source sourceType referrerUrl utmParameters { source medium campaign } }
+  }
+`;
+
+type Money = { shopMoney: { amount: string } };
+type Visit = {
+  occurredAt?: string;
+  source?: string | null;
+  sourceType?: string | null;
+  referrerUrl?: string | null;
+  utmParameters?: { source?: string | null; medium?: string | null; campaign?: string | null } | null;
+} | null;
+
+export interface OrderNode {
+  legacyResourceId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  cancelledAt: string | null;
+  test: boolean;
+  sourceName: string | null;
+  displayFinancialStatus: string | null;
+  currencyCode: string;
+  taxesIncluded: boolean;
+  tags: string[];
+  discountCodes: string[];
+  customAttributes: { key: string; value: string | null }[];
+  totalPriceSet: Money;
+  lineItems: { nodes: { isGiftCard: boolean; originalTotalSet: Money; totalDiscountSet: Money; taxLines: { priceSet: Money }[] }[] };
+  shippingLines: { nodes: { discountedPriceSet: Money; taxLines: { priceSet: Money }[] }[] };
+  refunds: {
+    legacyResourceId: string;
+    createdAt: string;
+    refundLineItems: { nodes: { subtotalSet: Money; totalTaxSet: Money; lineItem: { isGiftCard: boolean } | null }[] };
+  }[];
+  customerJourneySummary?: { ready?: boolean; daysToConversion?: number | null; firstVisit?: Visit; lastVisit?: Visit } | null;
+}
+
+export interface MappedOrder {
+  order_id: string;
+  order_name: string;
+  created_at: string;
+  updated_at: string;
+  cancelled_at: string | null;
+  source_name: string | null;
+  is_test: boolean;
+  financial_status: string | null;
+  currency: string;
+  taxes_included: boolean;
+  gross_ex_vat: number;
+  discounts_ex_vat: number;
+  shipping_ex_vat: number;
+  total_incl_vat: number;
+  discount_codes: string[];
+  tags: string[];
+  ks_vid: string | null;
+  shopify_journey: Record<string, unknown> | null;
+  refunds: { refund_id: string; created_at: string; returns_ex_vat: number }[];
+}
+
+const num = (m?: Money | null) => Number(m?.shopMoney?.amount ?? 0) || 0;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const sumTax = (lines: { priceSet: Money }[]) => lines.reduce((s, t) => s + num(t.priceSet), 0);
+
+function visit(v: Visit) {
+  if (!v) return null;
+  let referrer_host: string | null = null;
+  try {
+    referrer_host = v.referrerUrl ? new URL(v.referrerUrl).hostname : null;
+  } catch {}
+  return {
+    at: v.occurredAt ?? null,
+    source: v.source ?? null,
+    source_type: v.sourceType ?? null,
+    referrer_host,
+    utm: v.utmParameters ?? null,
+  };
+}
+
+/**
+ * Omregner en Shopify-ordre til Klikspors felter, ekskl. moms som i Shopifys salgsrapporter:
+ * bruttosalg = varer til normalpris, rabat = rabat på varer, fragt og gavekort holdes ude.
+ * Med priser inkl. moms trækkes momsen ud linje for linje med linjens egen sats.
+ */
+export function mapOrder(o: OrderNode, vatRate: number): MappedOrder {
+  let gross = 0;
+  let disc = 0;
+  for (const li of o.lineItems.nodes) {
+    if (li.isGiftCard) continue;
+    const orig = num(li.originalTotalSet);
+    const d = num(li.totalDiscountSet);
+    const tax = sumTax(li.taxLines);
+    if (o.taxesIncluded) {
+      const netIncl = orig - d;
+      const rate = netIncl > 0 && tax > 0 ? tax / (netIncl - tax) : tax > 0 ? vatRate : netIncl > 0 ? 0 : vatRate;
+      gross += orig / (1 + rate);
+      disc += d / (1 + rate);
+    } else {
+      gross += orig;
+      disc += d;
+    }
+  }
+  let shipping = 0;
+  for (const s of o.shippingLines.nodes) {
+    const amt = num(s.discountedPriceSet);
+    shipping += o.taxesIncluded ? amt - sumTax(s.taxLines) : amt;
+  }
+  const refunds = o.refunds.map((rf) => {
+    let ret = 0;
+    for (const rl of rf.refundLineItems.nodes) {
+      if (rl.lineItem?.isGiftCard) continue;
+      const sub = num(rl.subtotalSet);
+      ret += o.taxesIncluded ? sub - num(rl.totalTaxSet) : sub;
+    }
+    return { refund_id: String(rf.legacyResourceId), created_at: rf.createdAt, returns_ex_vat: r2(ret) };
+  });
+  const vid = o.customAttributes.find((a) => a.key === "_ks_vid")?.value ?? null;
+  const cjs = o.customerJourneySummary;
+  return {
+    order_id: String(o.legacyResourceId),
+    order_name: o.name,
+    created_at: o.createdAt,
+    updated_at: o.updatedAt,
+    cancelled_at: o.cancelledAt,
+    source_name: o.sourceName,
+    is_test: o.test || o.tags.some((t) => t.toLowerCase() === "klikspor-test"),
+    financial_status: o.displayFinancialStatus,
+    currency: o.currencyCode,
+    taxes_included: o.taxesIncluded,
+    gross_ex_vat: r2(gross),
+    discounts_ex_vat: r2(disc),
+    shipping_ex_vat: r2(shipping),
+    total_incl_vat: r2(num(o.totalPriceSet)),
+    discount_codes: o.discountCodes ?? [],
+    tags: o.tags ?? [],
+    ks_vid: vid && /^[A-Za-z0-9_-]{8,64}$/.test(vid) ? vid : null,
+    shopify_journey: cjs
+      ? { ready: cjs.ready ?? null, days_to_conversion: cjs.daysToConversion ?? null, first: visit(cjs.firstVisit ?? null), last: visit(cjs.lastVisit ?? null) }
+      : null,
+    refunds,
+  };
+}
+
+export async function upsertOrder(db: Db, shop: Shop, m: MappedOrder): Promise<void> {
+  await db.query(
+    `insert into ks.orders (shop_id, order_id, order_name, created_at, source_name, is_test, cancelled_at, financial_status,
+       currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat, discount_codes, tags,
+       ks_vid, shopify_journey, updated_at, synced_at)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19, now())
+     on conflict (shop_id, order_id) do update set
+       order_name = excluded.order_name, created_at = excluded.created_at, source_name = excluded.source_name,
+       is_test = excluded.is_test, cancelled_at = excluded.cancelled_at, financial_status = excluded.financial_status,
+       currency = excluded.currency, taxes_included = excluded.taxes_included, gross_ex_vat = excluded.gross_ex_vat,
+       discounts_ex_vat = excluded.discounts_ex_vat, shipping_ex_vat = excluded.shipping_ex_vat,
+       total_incl_vat = excluded.total_incl_vat, discount_codes = excluded.discount_codes, tags = excluded.tags,
+       ks_vid = excluded.ks_vid, shopify_journey = excluded.shopify_journey, updated_at = excluded.updated_at, synced_at = now()`,
+    [
+      shop.id, m.order_id, m.order_name, m.created_at, m.source_name, m.is_test, m.cancelled_at, m.financial_status,
+      m.currency, m.taxes_included, m.gross_ex_vat, m.discounts_ex_vat, m.shipping_ex_vat, m.total_incl_vat,
+      m.discount_codes, m.tags, m.ks_vid, m.shopify_journey ? JSON.stringify(m.shopify_journey) : null, m.updated_at,
+    ],
+  );
+  for (const rf of m.refunds) {
+    await db.query(
+      `insert into ks.refunds (shop_id, refund_id, order_id, created_at, returns_ex_vat)
+       values ($1,$2,$3,$4,$5)
+       on conflict (shop_id, refund_id) do update set returns_ex_vat = excluded.returns_ex_vat, created_at = excluded.created_at`,
+      [shop.id, rf.refund_id, m.order_id, rf.created_at, rf.returns_ex_vat],
+    );
+  }
+  if (m.ks_vid) await recordLink(db, shop, m.order_id, m.ks_vid, "cart_attribute");
+}
+
+export async function fetchOrder(c: ShopifyCreds, orderId: string): Promise<OrderNode | null> {
+  const data = await withOrderFields((fields) =>
+    gql<{ order: OrderNode | null }>(c, `query One($id: ID!) { order(id: $id) { ${fields} } }`, {
+      id: `gid://shopify/Order/${orderId}`,
+    }),
+  );
+  return data.order;
+}
+
+/** Shopifys egen kildeopsummering er rart at have, men ikke nødvendig: kræver den ekstra adgang, droppes den. */
+let withJourney = true;
+async function withOrderFields<T>(run: (fields: string) => Promise<T>): Promise<T> {
+  try {
+    return await run(withJourney ? ORDER_FIELDS + JOURNEY_FIELDS : ORDER_FIELDS);
+  } catch (e) {
+    if (withJourney && /customerJourney|access denied|ACCESS_DENIED/i.test((e as Error).message)) {
+      withJourney = false;
+      console.warn("customerJourneySummary utilgængelig; fortsætter uden:", (e as Error).message.slice(0, 200));
+      return run(ORDER_FIELDS);
+    }
+    throw e;
+  }
+}
+
+/** Henter alle ordrer opdateret siden `since` (ISO) og gemmer dem. */
+export async function syncOrders(db: Db, shop: Shop, c: ShopifyCreds, since: string): Promise<number> {
+  const vat = Number(shop.vat_rate);
+  let cursor: string | null = null;
+  let n = 0;
+  do {
+    type Page = { orders: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: OrderNode[] } };
+    const data: Page = await withOrderFields((fields) =>
+      gql<Page>(
+        c,
+        `query Orders($cursor: String, $q: String) {
+          orders(first: 50, after: $cursor, query: $q, sortKey: UPDATED_AT) {
+            pageInfo { hasNextPage endCursor }
+            nodes { ${fields} }
+          }
+        }`,
+        { cursor, q: `updated_at:>='${since}'` },
+      ),
+    );
+    for (const node of data.orders.nodes) {
+      await upsertOrder(db, shop, mapOrder(node, vat));
+      n++;
+    }
+    cursor = data.orders.pageInfo.hasNextPage ? data.orders.pageInfo.endCursor : null;
+  } while (cursor);
+  return n;
+}
+
+/* ---------- Webhooks ---------- */
+
+export function verifyWebhook(rawBody: string, hmacHeader: string | null, secret: string): boolean {
+  if (!hmacHeader) return false;
+  const digest = createHmac("sha256", secret).update(rawBody, "utf8").digest();
+  let given: Buffer;
+  try {
+    given = Buffer.from(hmacHeader, "base64");
+  } catch {
+    return false;
+  }
+  return given.length === digest.length && timingSafeEqual(given, digest);
+}
+
+export const WEBHOOK_TOPICS = ["ORDERS_CREATE", "ORDERS_UPDATED", "ORDERS_CANCELLED", "REFUNDS_CREATE"] as const;
+
+/** Opretter webhook-abonnementer, der mangler. Returnerer hvad der blev oprettet. */
+export async function ensureWebhooks(c: ShopifyCreds, uri: string): Promise<string[]> {
+  type Subs = { webhookSubscriptions: { nodes: { topic: string; uri?: string; endpoint?: { callbackUrl?: string } }[] } };
+  const existing = await gql<Subs>(
+    c,
+    `{ webhookSubscriptions(first: 50) { nodes { topic uri } } }`,
+  ).catch(() =>
+    gql<Subs>(
+      c,
+      `{ webhookSubscriptions(first: 50) { nodes { topic endpoint { ... on WebhookHttpEndpoint { callbackUrl } } } } }`,
+    ),
+  );
+  const have = new Set(
+    existing.webhookSubscriptions.nodes
+      .filter((n) => (n.uri ?? n.endpoint?.callbackUrl) === uri)
+      .map((n) => n.topic),
+  );
+  const created: string[] = [];
+  for (const topic of WEBHOOK_TOPICS) {
+    if (have.has(topic)) continue;
+    const mutation = (field: "uri" | "callbackUrl") => `mutation W($topic: WebhookSubscriptionTopic!, $url: String!) {
+      webhookSubscriptionCreate(topic: $topic, webhookSubscription: { ${field}: $url, format: JSON }) {
+        userErrors { field message }
+      }
+    }`;
+    type R = { webhookSubscriptionCreate: { userErrors: { message: string }[] } };
+    const res = await gql<R>(c, mutation("uri"), { topic, url: uri }).catch(() => gql<R>(c, mutation("callbackUrl"), { topic, url: uri }));
+    const errs = res.webhookSubscriptionCreate.userErrors;
+    if (errs.length) throw new Error(`Webhook ${topic}: ${errs.map((e) => e.message).join("; ")}`);
+    created.push(topic);
+  }
+  return created;
+}
