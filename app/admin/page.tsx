@@ -1,0 +1,137 @@
+import "../dashboard.css";
+import "./admin.css";
+import { db } from "@/lib/db";
+import { appUrl } from "@/lib/appurl";
+import { hasSecretKey } from "@/lib/secrets";
+import { pixelCode, THEME_RENDER_TAG, THEME_SNIPPET } from "@/lib/pixel";
+import { normalizeShopDomain } from "@/lib/shopify";
+import AddShopForm from "./add-shop-form";
+import CopyBox from "./copy-box";
+import { syncShopAction } from "./actions";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+export const metadata = { title: "Klikspor · Shops" };
+
+interface Row {
+  id: string; name: string; domain: string; platform_domain: string | null; shop_key: string; is_demo: boolean; derive_vat: boolean;
+  orders30: string; linked30: string; last_touch: Date | null; last_sync: Date | null; last_sync_ok: boolean | null; last_sync_msg: string | null;
+  recon_bad: string; recon_checked: string; has_db_creds: boolean; webhooks_at: Date | null; scopes: string[] | null;
+}
+
+export default async function Admin() {
+  const rows = await db().query<Row>(`
+    select s.id, s.name, s.domain, s.platform_domain, s.shop_key, s.is_demo, s.derive_vat,
+      (select count(*) from ks.orders o where o.shop_id = s.id and o.created_at > now() - interval '30 days'
+         and not o.is_test and o.cancelled_at is null and not o.giftcard_only and o.source_name = any(s.order_sources)) as orders30,
+      (select count(*) from ks.orders o where o.shop_id = s.id and o.created_at > now() - interval '30 days'
+         and not o.is_test and o.cancelled_at is null and not o.giftcard_only and o.source_name = any(s.order_sources)
+         and exists (select 1 from ks.order_links l where l.shop_id = o.shop_id and l.order_id = o.order_id)) as linked30,
+      (select max(occurred_at) from ks.touchpoints t where t.shop_id = s.id) as last_touch,
+      r.started_at as last_sync, r.ok as last_sync_ok, r.message as last_sync_msg,
+      (select count(*) from ks.recon_daily d where d.shop_id = s.id and d.day > current_date - 35 and d.shop_orders is not null
+         and (d.shop_orders <> d.ks_orders or abs(d.shop_net_ex_vat - d.ks_net_ex_vat) > 0.05)) as recon_bad,
+      (select count(*) from ks.recon_daily d where d.shop_id = s.id and d.day > current_date - 35 and d.shop_orders is not null) as recon_checked,
+      c.shop_id is not null as has_db_creds, c.webhooks_at, c.scopes
+    from ks.shops s
+    left join ks.shop_credentials c on c.shop_id = s.id
+    left join lateral (select started_at, ok, message from ks.sync_runs x where x.shop_id = s.id and x.kind in ('nightly', 'onboarding')
+                       order by x.id desc limit 1) r on true
+    order by s.is_demo, s.name`);
+
+  const endpoint = appUrl();
+  const envShop = process.env.SHOPIFY_SHOP ? normalizeShopDomain(process.env.SHOPIFY_SHOP) : null;
+  const dt = new Intl.DateTimeFormat("da-DK", { timeZone: "Europe/Copenhagen", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const secretOk = hasSecretKey();
+
+  return (
+    <div className="dash">
+      <header className="top">
+        <div className="wrap">
+          <a className="brand" href="/">Klikspor</a>
+          <nav className="main" aria-label="Hovedmenu">
+            <a href="/">Dashboard</a>
+            <a href="/admin" aria-current="page">Shops</a>
+            <a href="/status">Teknisk status</a>
+          </nav>
+        </div>
+      </header>
+      <main className="wrap">
+        <div className="head-l">
+          <span className="eyebrow">Opsætning</span>
+          <h1>Shops</h1>
+          <p className="sub">Tilføj en Shopify-shop, og installer pixelen. Ingen DNS eller kodeændringer i Klikspor.</p>
+        </div>
+
+        {!secretOk && (
+          <p className="msg bad">
+            <b>KLIKSPOR_SECRET_KEY mangler i Vercel.</b> Uden den kan nye shops ikke gemme deres nøgler. Sæt den under Settings → Environment Variables, og deploy igen.
+          </p>
+        )}
+
+        <section className="cards">
+          {rows.map((s) => {
+            const creds = s.has_db_creds ? "gemt krypteret" : envShop && s.platform_domain === envShop ? "miljøvariabler" : null;
+            const linkedPct = Number(s.orders30) ? Math.round((Number(s.linked30) / Number(s.orders30)) * 100) : null;
+            return (
+              <article className="card shopcard" key={s.id}>
+                <div className="card-h">
+                  <div>
+                    <h2>{s.name} {s.is_demo && <span className="pill">demo</span>}</h2>
+                    <span className="sub small">{s.domain} · {s.platform_domain ?? "intet Shopify-domæne"} · id <code>{s.id}</code></span>
+                  </div>
+                  <div className="actions">
+                    <a className="btn ghost" href={`/?shop=${s.id}`}>Dashboard</a>
+                    <a className="btn ghost" href={`/status?shop=${s.id}`}>Status</a>
+                    {!s.is_demo && creds && (
+                      <form action={syncShopAction}><input type="hidden" name="shopId" value={s.id} /><button className="btn ghost" type="submit">Kør sync nu</button></form>
+                    )}
+                  </div>
+                </div>
+                <dl className="facts">
+                  <div><dt>Ordrer, 30 dage</dt><dd>{s.orders30}</dd></div>
+                  <div><dt>Kendt kilde</dt><dd>{linkedPct === null ? "–" : linkedPct + " %"}</dd></div>
+                  <div><dt>Seneste kilde fra pixel</dt><dd>{s.last_touch ? dt.format(new Date(s.last_touch)) : <span className="pill warn">ingen endnu</span>}</dd></div>
+                  <div><dt>Afstemning (35 dage)</dt><dd>{Number(s.recon_checked) === 0 ? <span className="pill">ikke kørt</span> : Number(s.recon_bad) ? <span className="pill bad">{s.recon_bad} dage afviger</span> : <span className="pill ok">passer</span>}</dd></div>
+                  {!s.is_demo && <>
+                    <div><dt>API-nøgler</dt><dd>{creds ? creds : <span className="pill bad">mangler</span>}</dd></div>
+                    <div><dt>Webhooks</dt><dd>{s.webhooks_at ? dt.format(new Date(s.webhooks_at)) : creds === "miljøvariabler" ? "oprettet via script" : "–"}</dd></div>
+                    <div><dt>Seneste sync</dt><dd>{s.last_sync ? <>{dt.format(new Date(s.last_sync))} {s.last_sync_ok === false && <span className="pill bad" title={s.last_sync_msg ?? ""}>fejl</span>}</> : "–"}</dd></div>
+                    <div><dt>Moms</dt><dd>{s.derive_vat ? "trækkes ud af Klikspor (25 %)" : "fra Shopify"}</dd></div>
+                  </>}
+                </dl>
+                {!s.is_demo && (
+                  <details>
+                    <summary>Installation: pixel og theme-snippet</summary>
+                    <ol className="steps">
+                      <li>Shopify → Indstillinger → <b>Kundehændelser</b> → <i>Tilføj tilpasset pixel</i> "Klikspor". Indsæt koden, sæt <b>Påkrævet</b> med Analyse + Markedsføring og "kvalificerer ikke som datasalg". Gem og tryk Forbind.</li>
+                      <li>Webshop → Temaer → Rediger kode → Snippets → ny snippet <code>klikspor-cart</code>. Indsæt snippet-koden og gem.</li>
+                      <li>I <code>layout/theme.liquid</code>: indsæt <code>{THEME_RENDER_TAG}</code> lige før <code>&lt;/body&gt;</code>.</li>
+                      <li>Test: åbn shoppen med <code>?utm_source=klikspor&amp;utm_medium=test</code>, accepter cookies, og se "Seneste kilde fra pixel" ovenfor.</li>
+                    </ol>
+                    <CopyBox label="Pixelkode (Kundehændelser)" text={pixelCode(endpoint, s.shop_key)} rows={10} />
+                    <CopyBox label="Theme-snippet (snippets/klikspor-cart.liquid)" text={THEME_SNIPPET} rows={8} />
+                  </details>
+                )}
+              </article>
+            );
+          })}
+        </section>
+
+        <section className="card" aria-labelledby="add-h">
+          <div className="card-h"><div>
+            <h2 id="add-h">Tilføj Shopify-shop</h2>
+            <span className="sub small">Kunden (eller I med adgang) opretter en app i Shopify, og I indsætter nøglerne her.</span>
+          </div></div>
+          <ol className="steps">
+            <li>Shopify-admin → Indstillinger → Apps → <i>Develop apps</i> → <b>Dev Dashboard</b> → <i>Create app manually</i>, navn "Klikspor".</li>
+            <li>Scopes: <code>read_orders, read_reports</code>. App URL: <code>https://shopify.dev/apps/default-app-home</code>. Embed i admin: fra.</li>
+            <li>Udgiv versionen og installer appen på shoppen. Appen skal ligge i samme organisation som shoppen.</li>
+            <li>Kopiér Client ID og Client secret fra appens Settings herind.</li>
+          </ol>
+          <AddShopForm />
+        </section>
+      </main>
+    </div>
+  );
+}

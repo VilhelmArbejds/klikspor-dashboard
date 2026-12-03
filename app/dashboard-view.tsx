@@ -657,6 +657,7 @@ export default function DashboardView({ data }: { data: DashData }) {
           <span>Samtykke respekteres, ukendte kilder tælles med</span>
           <span>Data i EU (Frankfurt)</span>
           <a href={"/status?" + new URLSearchParams({ shop: data.shop.id }).toString()}>Teknisk status</a>
+          <a href="/admin">Shops og opsætning</a>
           <a href={q({ test: data.includeTest ? "0" : "1" })}>{data.includeTest ? "Skjul testdata" : "Vis testdata"}</a>
         </footer>
       </main>

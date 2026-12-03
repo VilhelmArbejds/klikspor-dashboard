@@ -15,7 +15,8 @@
     "migrate": "tsx scripts/migrate.ts",
     "shopify:setup": "tsx scripts/shopify-setup.ts",
     "sync": "tsx scripts/sync.ts",
-    "seed:demo": "tsx scripts/seed-demo.ts"
+    "seed:demo": "tsx scripts/seed-demo.ts",
+    "shop:add": "tsx scripts/add-shop.ts"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.0",

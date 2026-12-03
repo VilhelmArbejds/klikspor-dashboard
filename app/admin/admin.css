@@ -1,0 +1,29 @@
+.dash .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,560px),1fr));gap:18px}
+.dash .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 18px;margin:0 0 6px}
+.dash .facts dt{font-size:12px;color:var(--muted)}
+.dash .facts dd{margin:2px 0 0;font-weight:600}
+.dash .pill.bad{background:var(--bad-soft);color:var(--bad)}
+.dash details{margin-top:12px;border-top:1px solid var(--line-2);padding-top:12px}
+.dash summary{cursor:pointer;font-weight:600;color:var(--accent)}
+.dash .steps{margin:12px 0;padding-left:20px;color:var(--ink-2);display:flex;flex-direction:column;gap:6px}
+.dash code{font:12px var(--f-mono);background:var(--surface-2);padding:1px 5px;border-radius:5px}
+.dash .btn{border:1px solid var(--ink);background:var(--ink);color:var(--bg);border-radius:999px;padding:8px 16px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;min-height:36px}
+.dash .btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+.dash .btn.ghost:hover{background:var(--surface-2)}
+.dash .btn:disabled{opacity:.6;cursor:progress}
+.dash .copybox{margin-top:12px}
+.dash .copyh{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.dash .copybox textarea{width:100%;font:12px/1.5 var(--f-mono);background:var(--surface-2);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;resize:vertical}
+.dash .form{display:flex;flex-direction:column;gap:14px}
+.dash .fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.dash .form label{display:flex;flex-direction:column;gap:4px}
+.dash .form label span{font-weight:600;font-size:13px}
+.dash .form input[type=text],.dash .form input:not([type]),.dash .form input[type=password]{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:9px 12px;font:inherit}
+.dash .form small{color:var(--muted);font-size:12px}
+.dash .form .check{flex-direction:row;align-items:center;gap:8px}
+.dash .form .check span{font-weight:500}
+.dash .msg{padding:12px 14px;border-radius:12px;margin:0}
+.dash .msg.ok{background:var(--good-soft);color:var(--ink)}
+.dash .msg.bad{background:var(--bad-soft);color:var(--ink)}
+.dash .card-h > .actions{flex-direction:row;flex-wrap:wrap;gap:8px;align-items:center}
+.dash .card-h > .actions form{display:contents}

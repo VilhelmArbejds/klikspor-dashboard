@@ -14,4 +14,4 @@ export function proxy(req: NextRequest) {
   });
 }
 
-export const config = { matcher: ["/status/:path*", "/"] };
+export const config = { matcher: ["/", "/status/:path*", "/admin/:path*"] };

@@ -84,7 +84,7 @@ try {
     const lam = 30 * DOW[day.getUTCDay()] * (1 + 0.0019 * i);
     const n = Math.max(4, Math.round(lam + gauss() * Math.sqrt(lam) * 0.8));
     for (let k = 0; k < n; k++) {
-      const at = new Date(day.getTime() + (8 + R() * 14) * 3_600_000);
+      const at = new Date(Math.min(Date.now() - 60_000, day.getTime() + (8 + R() * 14) * 3_600_000));
       const value = Math.max(59, Math.round(Math.exp(Math.log(372) + 0.48 * gauss())));
       const first = pick(FIRST);
       const id = String(oid++);

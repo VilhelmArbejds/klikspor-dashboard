@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Db } from "./db";
 import { recordLink, type Shop } from "./collect";
+import { decrypt } from "./secrets";
 
 export const API_VERSION = "2026-10";
 
@@ -8,6 +9,47 @@ export interface ShopifyCreds {
   shop: string; // xxx.myshopify.com
   clientId: string;
   clientSecret: string;
+}
+
+export const normalizeShopDomain = (s: string) =>
+  s.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+
+/**
+ * Nøgler til én shop: fra ks.shop_credentials (krypteret), ellers fra miljøvariablerne,
+ * hvis de hører til netop denne shop (pilotens oprindelige opsætning).
+ */
+export async function credsForShop(db: Db, shop: Shop & { platform_domain?: string | null }): Promise<ShopifyCreds | null> {
+  const [row] = await db.query<{ client_id: string; client_secret_enc: string }>(
+    "select client_id, client_secret_enc from ks.shop_credentials where shop_id = $1",
+    [shop.id],
+  );
+  if (row && shop.platform_domain) {
+    return { shop: shop.platform_domain, clientId: row.client_id, clientSecret: decrypt(row.client_secret_enc) };
+  }
+  const env = process.env.SHOPIFY_SHOP ? normalizeShopDomain(process.env.SHOPIFY_SHOP) : null;
+  if (env && shop.platform_domain && env === shop.platform_domain && process.env.SHOPIFY_CLIENT_ID && process.env.SHOPIFY_CLIENT_SECRET) {
+    return { shop: env, clientId: process.env.SHOPIFY_CLIENT_ID, clientSecret: process.env.SHOPIFY_CLIENT_SECRET };
+  }
+  return null;
+}
+
+export interface ShopInfo {
+  name: string;
+  myshopifyDomain: string;
+  primaryDomain: { host: string };
+  currencyCode: string;
+  taxesIncluded: boolean;
+  ianaTimezone: string;
+  scopes: string[];
+}
+
+export async function shopInfo(c: ShopifyCreds): Promise<ShopInfo> {
+  const d = await gql<{
+    shop: Omit<ShopInfo, "scopes">;
+    currentAppInstallation: { accessScopes: { handle: string }[] };
+  }>(c, `{ shop { name myshopifyDomain primaryDomain { host } currencyCode taxesIncluded ianaTimezone }
+          currentAppInstallation { accessScopes { handle } } }`);
+  return { ...d.shop, scopes: d.currentAppInstallation.accessScopes.map((s) => s.handle) };
 }
 
 export function credsFromEnv(): ShopifyCreds {
@@ -20,10 +62,12 @@ export function credsFromEnv(): ShopifyCreds {
 
 /* ---------- Adgang: client credentials grant (apps fra Dev Dashboard) ---------- */
 
-let token: { value: string; until: number } | null = null;
+/** Token-cache pr. shop (en Vercel-instans kan betjene flere shops). */
+const tokens = new Map<string, { value: string; until: number }>();
 
 export async function accessToken(c: ShopifyCreds): Promise<string> {
-  if (token && Date.now() < token.until) return token.value;
+  const cached = tokens.get(c.shop + "|" + c.clientId);
+  if (cached && Date.now() < cached.until) return cached.value;
   const res = await fetch(`https://${c.shop}/admin/oauth/access_token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
@@ -34,8 +78,8 @@ export async function accessToken(c: ShopifyCreds): Promise<string> {
     throw new Error(`Shopify-token fejlede (${res.status}): ${body.error_description ?? body.error ?? "ukendt fejl"}`);
   }
   const ttl = Math.max(60, (body.expires_in ?? 3600) - 120);
-  token = { value: body.access_token, until: Date.now() + ttl * 1000 };
-  return token.value;
+  tokens.set(c.shop + "|" + c.clientId, { value: body.access_token, until: Date.now() + ttl * 1000 });
+  return body.access_token;
 }
 
 export async function gql<T>(c: ShopifyCreds, query: string, variables: Record<string, unknown> = {}): Promise<T> {

@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
+import { pixelCode } from "@/lib/pixel";
 
 /** Kører pixelen med falske Shopify-globaler og returnerer de kald, den sender. */
 function sandbox(landing: { href: string; referrer: string }, cookies: Record<string, string> = {}) {
-  const src = readFileSync("shopify/custom-pixel.js", "utf8");
+  const src = pixelCode("https://ks.example", "11111111-1111-4111-8111-111111111111");
   const sent: { path: string; body: Record<string, unknown> }[] = [];
   const subs: Record<string, (e: unknown) => unknown> = {};
   const jar = { ...cookies };

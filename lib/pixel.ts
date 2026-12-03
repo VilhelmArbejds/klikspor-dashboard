@@ -1,10 +1,15 @@
-// Klikspor custom pixel v1 (2026-12-03)
+/**
+ * Kilden til Klikspors Shopify-kode. /admin viser den færdige kode pr. shop med shoppens nøgle indsat.
+ * PIXEL_TEMPLATE indsættes i Shopify → Indstillinger → Kundehændelser → Tilføj tilpasset pixel.
+ * THEME_SNIPPET gemmes som snippets/klikspor-cart.liquid og indsættes med {% render 'klikspor-cart' %} før </body>.
+ */
+export const PIXEL_TEMPLATE = `// Klikspor custom pixel v1 (2026-12-03)
 // Indsættes i Shopify: Indstillinger → Kundehændelser → Tilføj tilpasset pixel ("Klikspor").
 // Kundens privatliv: Tilladelse = Påkrævet, Analyse + Markedsføring. Datasalg: "Data indsamlet kvalificerer ikke som datasalg".
 // Shopify indlæser først pixelen, når kunden har givet samtykke. Uden samtykke sættes ingen cookie og intet sendes.
 
-const KS_ENDPOINT = "https://klikspor-dashboard.vercel.app"; // fælles collector for alle shops
-const KS_SHOP_KEY = "INDSÆT-SHOP-KEY";           // fra ks.shops.shop_key
+const KS_ENDPOINT = "__ENDPOINT__"; // fælles collector for alle shops
+const KS_SHOP_KEY = "__SHOP_KEY__";
 
 const VID = "_ks_vid";              // besøgs-id, 13 måneder (Safari forkorter til 7 dage / 24 timer)
 const SES = "_ks_s";                // session: <id>.<sidste kilde-signatur>, 30 min glidende
@@ -66,7 +71,7 @@ function signature(href, referrer) {
       if (CAMPAIGN.test(k) && v) parts.push(k + "=" + v);
     });
     const ref = host(referrer);
-    const own = u.hostname.replace(/^www\./, "");
+    const own = u.hostname.replace(/^www\\./, "");
     if (ref && ref !== own && !ref.endsWith("." + own)) parts.push("ref=" + ref);
   } catch (e) {}
   parts.sort();
@@ -120,3 +125,56 @@ analytics.subscribe("checkout_completed", async (event) => {
   const vid = await cookie(VID);
   if (order && order.id && vid) await send("/api/o", { k: KS_SHOP_KEY, v: vid, o: String(order.id), c: consent() });
 });
+`;
+
+export const THEME_SNIPPET = `{% comment %}
+  Klikspor v1: lægger besøgs-id'et (_ks_vid) på kurven som skjult attribut, så ordren kan kobles,
+  selv hvis pixelens checkout_completed ikke når frem. Kører kun med samtykke (Analyse + Markedsføring).
+  Gem som snippets/klikspor-cart.liquid og indsæt {% render 'klikspor-cart' %} lige før </body> i layout/theme.liquid.
+{% endcomment %}
+<script>
+(function () {
+  var KEY = "ks_cart_vid";
+  function readVid() {
+    var m = document.cookie.match(/(?:^|;\\s*)_ks_vid=([A-Za-z0-9_-]{8,64})/);
+    return m ? m[1] : null;
+  }
+  function allowed() {
+    var p = window.Shopify && window.Shopify.customerPrivacy;
+    return !!(p && p.analyticsProcessingAllowed() && p.marketingAllowed());
+  }
+  function sync(tries) {
+    if (!allowed()) return;
+    var vid = readVid();
+    if (!vid) {
+      // Pixelen sætter cookien asynkront; prøv igen lidt senere.
+      if (tries < 5) setTimeout(function () { sync(tries + 1); }, 1500);
+      return;
+    }
+    try { if (sessionStorage.getItem(KEY) === vid) return; } catch (e) {}
+    fetch("/cart/update.js", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ attributes: { _ks_vid: vid } })
+    }).then(function (r) {
+      if (r.ok) { try { sessionStorage.setItem(KEY, vid); } catch (e) {} }
+    }).catch(function () {});
+  }
+  function start() {
+    window.Shopify.loadFeatures([{ name: "consent-tracking-api", version: "0.1" }], function (err) {
+      if (err) return;
+      sync(0);
+      document.addEventListener("visitorConsentCollected", function () { sync(0); });
+    });
+  }
+  if (window.Shopify && window.Shopify.loadFeatures) start();
+  else document.addEventListener("DOMContentLoaded", function () { if (window.Shopify && window.Shopify.loadFeatures) start(); });
+})();
+</script>
+`;
+
+export const THEME_RENDER_TAG = "{% render 'klikspor-cart' %}";
+
+export function pixelCode(endpoint: string, shopKey: string): string {
+  return PIXEL_TEMPLATE.replace("__ENDPOINT__", endpoint).replace("__SHOP_KEY__", shopKey);
+}
