@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { pickShop } from "@/lib/shopctx";
+import { requireAdmin } from "@/lib/session";
 import { orderReports, channelTotals } from "@/lib/report";
 import { MODELS, MODEL_IDS } from "@/lib/attribution";
 import { classify, CHANNELS, RULES_VERSION } from "@/lib/channels";
@@ -15,10 +16,12 @@ const pct = (a: number, b: number) => (b ? nf0.format((a / b) * 100) + " %" : "â
 
 export default async function Status({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
+  await requireAdmin("/status");
   const includeTest = sp.test === "1";
   const days = Math.min(365, Math.max(1, Number(sp.dage ?? 30) || 30));
   const d = db();
   const { shop } = await pickShop(d, sp.shop);
+  if (!shop) return <main><h1>Ingen shops</h1></main>;
   const tz = shop.timezone;
   const dt = new Intl.DateTimeFormat("da-DK", { timeZone: tz, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const to = new Date(Date.now() + 60_000);

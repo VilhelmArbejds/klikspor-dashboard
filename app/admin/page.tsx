@@ -7,7 +7,10 @@ import { pixelCode, THEME_RENDER_TAG, THEME_SNIPPET } from "@/lib/pixel";
 import { normalizeShopDomain } from "@/lib/shopify";
 import AddShopForm from "./add-shop-form";
 import CopyBox from "./copy-box";
-import { syncShopAction } from "./actions";
+import { syncShopAction, toggleUserAction } from "./actions";
+import { InviteForm, ResetLink } from "./users";
+import { requireAdmin } from "@/lib/session";
+import { logoutAction } from "../login/actions";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -19,7 +22,17 @@ interface Row {
   recon_bad: string; recon_checked: string; has_db_creds: boolean; webhooks_at: Date | null; scopes: string[] | null;
 }
 
+interface UserRow {
+  id: string; email: string; name: string | null; role: string; disabled: boolean; has_password: boolean;
+  last_login_at: Date | null; shops: string[] | null;
+}
+
 export default async function Admin() {
+  const me = await requireAdmin("/admin");
+  const users = await db().query<UserRow>(`
+    select u.id, u.email, u.name, u.role, u.disabled, u.password_hash is not null as has_password, u.last_login_at,
+           (select array_agg(s.name order by s.name) from ks.user_shops us join ks.shops s on s.id = us.shop_id where us.user_id = u.id) as shops
+    from ks.users u order by u.role, u.email`);
   const rows = await db().query<Row>(`
     select s.id, s.name, s.domain, s.platform_domain, s.shop_key, s.is_demo, s.derive_vat,
       (select count(*) from ks.orders o where o.shop_id = s.id and o.created_at > now() - interval '30 days'
@@ -54,6 +67,10 @@ export default async function Admin() {
             <a href="/admin" aria-current="page">Shops</a>
             <a href="/status">Teknisk status</a>
           </nav>
+          <form action={logoutAction} className="userbox">
+            <span className="small muted">{me.name ?? me.email}</span>
+            <button type="submit" className="linkbtn">Log ud</button>
+          </form>
         </div>
       </header>
       <main className="wrap">
@@ -130,6 +147,43 @@ export default async function Admin() {
             <li>Kopiér Client ID og Client secret fra appens Settings herind.</li>
           </ol>
           <AddShopForm />
+        </section>
+
+        <section className="card" aria-labelledby="users-h">
+          <div className="card-h"><div>
+            <h2 id="users-h">Brugere</h2>
+            <span className="sub small">Kunder ser kun dashboardet for deres egne shops. Administratorer ser alt, inkl. denne side.</span>
+          </div></div>
+          <div className="tbox">
+            <table>
+              <thead><tr><th>Bruger</th><th>Rolle</th><th>Shops</th><th>Status</th><th>Seneste login</th><th></th></tr></thead>
+              <tbody>
+                {users.map((u) => (
+                  <tr key={u.id}>
+                    <td><b>{u.name ?? u.email}</b><br /><span className="muted small">{u.email}</span></td>
+                    <td>{u.role === "admin" ? "Administrator" : "Kunde"}</td>
+                    <td className="small" style={{ whiteSpace: "normal" }}>{u.role === "admin" ? "alle" : (u.shops ?? []).join(", ") || "–"}</td>
+                    <td>{u.disabled ? <span className="pill bad">deaktiveret</span> : u.has_password ? <span className="pill ok">aktiv</span> : <span className="pill warn">inviteret</span>}</td>
+                    <td className="muted small">{u.last_login_at ? dt.format(new Date(u.last_login_at)) : "–"}</td>
+                    <td>
+                      <div className="actions" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
+                        <ResetLink userId={u.id} email={u.email} />
+                        {u.id !== me.id && (
+                          <form action={toggleUserAction}>
+                            <input type="hidden" name="userId" value={u.id} />
+                            <input type="hidden" name="disable" value={u.disabled ? "0" : "1"} />
+                            <button className="btn ghost" type="submit">{u.disabled ? "Aktivér" : "Deaktivér"}</button>
+                          </form>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <h3 style={{ margin: "18px 0 8px" }}>Inviter bruger</h3>
+          <InviteForm shops={rows.map((s) => ({ id: s.id, name: s.name }))} />
         </section>
       </main>
     </div>

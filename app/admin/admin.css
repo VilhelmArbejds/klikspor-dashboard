@@ -27,3 +27,7 @@
 .dash .msg.bad{background:var(--bad-soft);color:var(--ink)}
 .dash .card-h > .actions{flex-direction:row;flex-wrap:wrap;gap:8px;align-items:center}
 .dash .card-h > .actions form{display:contents}
+.dash .shopsel{border:1px solid var(--line);border-radius:12px;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 18px;margin:0}
+.dash .shopsel legend{font-weight:600;font-size:13px;padding:0 4px}
+.dash .sel{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:9px 12px;font:inherit}
+.dash h3{font-family:var(--f-display);font-size:16px}

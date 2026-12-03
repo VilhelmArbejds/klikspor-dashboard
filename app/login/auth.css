@@ -1,0 +1,9 @@
+.dash.auth{display:grid;place-items:center;padding:24px}
+.dash .authbox{width:min(420px,100%);display:flex;flex-direction:column;gap:18px}
+.dash .authbox .brandrow{display:flex;align-items:center;gap:10px;font-family:var(--f-display);font-weight:700;font-size:24px;letter-spacing:-.03em}
+.dash .authbox form{display:flex;flex-direction:column;gap:12px}
+.dash .authbox label{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:13px}
+.dash .authbox input{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:10px 12px;font:inherit;font-weight:400}
+.dash .authbox button{border:0;background:var(--ink);color:var(--bg);border-radius:999px;padding:11px 16px;font-weight:600;cursor:pointer}
+.dash .authbox button:disabled{opacity:.6}
+.dash .authbox .err{background:var(--bad-soft);color:var(--ink);border-radius:10px;padding:10px 12px;margin:0;font-size:13px}

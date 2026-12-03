@@ -24,10 +24,13 @@ Shopify-webhooks (alle shops) + natlig sync (/api/cron/sync) → ks.orders, ks.r
 ## Opsætning
 
 **Første gang (Klikspor selv):**
-1. Kopiér `.env.example` til `.env.local` og udfyld `DATABASE_URL`, `DIRECT_URL`, `KLIKSPOR_PASSWORD`, `CRON_SECRET` og `KLIKSPOR_SECRET_KEY` (64 hex-tegn: `openssl rand -hex 32`).
+1. Kopiér `.env.example` til `.env.local` og udfyld `DATABASE_URL`, `DIRECT_URL`, `CRON_SECRET` og `KLIKSPOR_SECRET_KEY` (64 hex-tegn: `openssl rand -hex 32`).
 2. `npm install` og `npm run migrate`.
 3. Vercel: importér repoet og sæt de samme miljøvariabler (undtagen `DIRECT_URL`). Region Frankfurt (`vercel.json`).
-4. Valgfrit: `npm run seed:demo` opretter demo-shoppen til salg.
+4. Første administrator: `npm run user:add -- --email du@firma.dk --navn "Navn" --admin` giver et invitationslink. Flere brugere (team og kunder) inviteres fra `/admin`.
+5. Valgfrit: `npm run seed:demo` opretter demo-shoppen til salg.
+
+**Login:** administratorer ser alle shops, `/admin` og `/status`; kunder ser kun dashboardet for deres egne shops. Invitations- og nulstillingslinks laves på `/admin` og sendes manuelt (gyldige 7 dage, én gang). Adgangskoder hashes med scrypt; sessioner i httpOnly-cookie (30 dage).
 
 **Ny shop (ingen kode, ingen DNS):** gå til `/admin` → *Tilføj Shopify-shop*.
 - Kunden opretter en app i Shopify Dev Dashboard (scopes `read_orders, read_reports`) og installerer den.
@@ -51,3 +54,4 @@ Shopify-webhooks (alle shops) + natlig sync (/api/cron/sync) → ks.orders, ks.r
 | `npm run shop:add -- …` | tilføj/opdatér en Shopify-shop (som /admin) |
 | `npm run sync` | natlig kørsel for alle shops nu |
 | `npm run seed:demo` | genskab demo-shoppen |
+| `npm run user:add -- …` | opret bruger og få invitationslink |

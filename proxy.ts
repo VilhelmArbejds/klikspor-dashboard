@@ -1,17 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-/** Statussiden ligger bag fælles adgangskode (Basic Auth, brugernavn er ligegyldigt). */
+/**
+ * Hurtigt første filter: uden sessions-cookie sendes man til /login.
+ * Selve sessionen og rettighederne tjekkes på siderne (lib/session.ts) mod databasen.
+ */
 export function proxy(req: NextRequest) {
-  const pw = process.env.KLIKSPOR_PASSWORD;
-  const auth = req.headers.get("authorization") ?? "";
-  if (pw && auth.startsWith("Basic ")) {
-    const [, given] = atob(auth.slice(6)).split(":");
-    if (given === pw) return NextResponse.next();
-  }
-  return new NextResponse("Adgangskode kræves", {
-    status: 401,
-    headers: { "www-authenticate": 'Basic realm="Klikspor", charset="UTF-8"' },
-  });
+  if (req.cookies.get("ks_session")?.value) return NextResponse.next();
+  const url = req.nextUrl.clone();
+  const next = req.nextUrl.pathname + req.nextUrl.search;
+  url.pathname = "/login";
+  url.search = "?next=" + encodeURIComponent(next);
+  return NextResponse.redirect(url);
 }
 
 export const config = { matcher: ["/", "/status/:path*", "/admin/:path*"] };

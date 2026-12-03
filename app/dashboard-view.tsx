@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import type { DashData, DashOrder } from "@/lib/dashboard";
 import { attribute, type ModelId } from "@/lib/attribution";
 import { CHANNELS } from "@/lib/channels";
+import { logoutAction } from "./login/actions";
 
 /* ---------- Formatering ---------- */
 const nf0 = new Intl.NumberFormat("da-DK", { maximumFractionDigits: 0 });
@@ -64,7 +65,13 @@ const creditsOf = (o: DashOrder, m: ModelId): [string, number][] =>
     o.methods.length > 0,
   ).map((c) => [c.channel.id, c.weight]);
 
-export default function DashboardView({ data }: { data: DashData }) {
+export interface DashUser {
+  name: string;
+  email: string;
+  admin: boolean;
+}
+
+export default function DashboardView({ data, user }: { data: DashData; user: DashUser }) {
   const { channels: CH, orders: ALL, period } = data;
   const [model, setModel] = useState<ModelId>("last_non_direct");
   const [sel, setSel] = useState<string | null>(null);
@@ -253,8 +260,9 @@ export default function DashboardView({ data }: { data: DashData }) {
             <a href="#rejser">Købsrejser</a>
             <a href="#samtykke">Samtykke</a>
             <a href="#ordrer">Ordrer</a>
+            {user.admin && <a href="/admin">Shops</a>}
           </nav>
-          <label className="shop">
+          <label className="shop" style={data.shops.length < 2 ? { pointerEvents: "none" } : undefined}>
             <span className="av" aria-hidden="true">{initials}</span>
             <span className="live" aria-hidden="true" />
             <span className="sr-only" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>Vælg shop</span>
@@ -267,6 +275,10 @@ export default function DashboardView({ data }: { data: DashData }) {
               ))}
             </select>
           </label>
+          <form action={logoutAction} className="userbox">
+            <span className="small muted" title={user.email}>{user.name}</span>
+            <button type="submit" className="linkbtn">Log ud</button>
+          </form>
         </div>
       </header>
 
@@ -656,9 +668,11 @@ export default function DashboardView({ data }: { data: DashData }) {
           <span>Ordrer fra shoppens webhook og natlig afstemning</span>
           <span>Samtykke respekteres, ukendte kilder tælles med</span>
           <span>Data i EU (Frankfurt)</span>
-          <a href={"/status?" + new URLSearchParams({ shop: data.shop.id }).toString()}>Teknisk status</a>
-          <a href="/admin">Shops og opsætning</a>
-          <a href={q({ test: data.includeTest ? "0" : "1" })}>{data.includeTest ? "Skjul testdata" : "Vis testdata"}</a>
+          {user.admin && <>
+            <a href={"/status?" + new URLSearchParams({ shop: data.shop.id }).toString()}>Teknisk status</a>
+            <a href="/admin">Shops og opsætning</a>
+            <a href={q({ test: data.includeTest ? "0" : "1" })}>{data.includeTest ? "Skjul testdata" : "Vis testdata"}</a>
+          </>}
         </footer>
       </main>
     </div>

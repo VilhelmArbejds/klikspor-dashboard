@@ -215,3 +215,6 @@
 @keyframes ksbusy{from{background-position:-40% 0}to{background-position:140% 0}}
 .dash .skel{background:linear-gradient(90deg,var(--surface-2),var(--line-2),var(--surface-2));background-size:200% 100%;animation:ksskel 1.2s ease-in-out infinite;border-radius:var(--r)}
 @keyframes ksskel{from{background-position:100% 0}to{background-position:-100% 0}}
+.dash .userbox{display:flex;align-items:center;gap:10px}
+.dash .linkbtn{border:0;background:transparent;color:var(--ink-2);text-decoration:underline;text-underline-offset:2px;cursor:pointer;padding:4px}
+.dash .linkbtn:hover{color:var(--ink)}
