@@ -49,8 +49,12 @@ export async function orderReports(
   const includeTest = !!opts.includeTest;
   const orders = await db.query<OrderRow>(
     `select o.order_id, o.order_name, o.created_at, o.is_test, o.shopify_journey,
-            o.gross_ex_vat - o.discounts_ex_vat - coalesce((select sum(returns_ex_vat) from ks.refunds r
-              where r.shop_id = o.shop_id and r.order_id = o.order_id and not r.pending), 0) as net
+            o.gross_ex_vat - o.discounts_ex_vat - coalesce((
+              -- Returnerede varer (også ventende) + penge refunderet uden varer. Positive udligninger ignoreres.
+              select sum(r.returns_ex_vat + greatest(0, -r.adjustments_amount)
+                         / case when o.vat_derived then 1 + s.vat_rate else 1 end)
+              from ks.refunds r join ks.shops s on s.id = r.shop_id
+              where r.shop_id = o.shop_id and r.order_id = o.order_id), 0) as net
      from ks.orders o
      where o.shop_id = $1 and o.created_at >= $2 and o.created_at < $3
        and o.cancelled_at is null and not o.giftcard_only and o.source_name = any($4::text[]) and ($5 or not o.is_test)

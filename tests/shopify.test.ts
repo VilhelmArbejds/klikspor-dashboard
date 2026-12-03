@@ -16,7 +16,7 @@ describe("Shopify-ordre → Klikspor", () => {
     expect(o.gross_ex_vat).toBe(320);
     expect(o.discounts_ex_vat).toBe(32);
     expect(o.shipping_ex_vat).toBe(39.2);
-    expect(o.refunds).toEqual([{ refund_id: "991", created_at: "2026-12-12T09:00:00Z", returns_ex_vat: 144, giftcard_amount: 0, pending: false }]);
+    expect(o.refunds).toEqual([{ refund_id: "991", created_at: "2026-12-12T09:00:00Z", returns_ex_vat: 144, giftcard_amount: 0, adjustments_amount: 0, pending: false }]);
     expect(o.giftcard_only).toBe(false);
     expect(o.vat_derived).toBe(false);
     expect(o.ks_vid).toBe("visitor_abc123");
@@ -99,8 +99,10 @@ describe("fund fra osterreich.dk (3. dec.)", () => {
     const db = await testDb();
     const shop = (await shopByKey(db, KEY))!;
     expect(shop.derive_vat).toBe(true);
+    // Som i Shopify: gavekortet refunderet uden varelinjer, bogført som ordrejusteringer (−500, +500, −500).
+    const adj = (...a: number[]) => ({ nodes: a.map((x) => ({ amountSet: m(x), taxAmountSet: m(0) })) });
     const giftRefund = { legacyResourceId: "11", createdAt: "2026-11-05T11:12:49Z", totalRefundedSet: m(500), transactions: { nodes: [{ status: "SUCCESS" }] },
-      refundLineItems: { nodes: [{ subtotalSet: m(500), totalTaxSet: m(0), lineItem: { isGiftCard: true } }] } };
+      orderAdjustments: adj(-500, 500, -500), refundLineItems: { nodes: [] } };
     const put = (o: Parameters<typeof sampleOrder>[0]) => upsertOrder(db, shop, mapOrder(sampleOrder(o), 0.25, true));
     await put({ legacyResourceId: "1007", name: "#1007", createdAt: "2026-11-04T08:06:00Z", customAttributes: [], refunds: [], shippingLines: { nodes: [] },
       lineItems: { nodes: [{ isGiftCard: false, originalTotalSet: m(1050), totalDiscountSet: m(0), taxLines: [] }] } });
@@ -113,16 +115,17 @@ describe("fund fra osterreich.dk (3. dec.)", () => {
       shippingLines: { nodes: [{ discountedPriceSet: m(100), taxLines: [] }] },
       lineItems: { nodes: [{ isGiftCard: false, originalTotalSet: m(6453), totalDiscountSet: m(0), taxLines: [] }] },
       refunds: [{ legacyResourceId: "12", createdAt: "2026-12-02T15:20:05Z", totalRefundedSet: m(0), transactions: { nodes: [{ status: "PENDING" }] },
-        refundLineItems: { nodes: [{ subtotalSet: m(6453), totalTaxSet: m(0), lineItem: { isGiftCard: false } }] } }] });
+        orderAdjustments: adj(6553), refundLineItems: { nodes: [{ subtotalSet: m(6453), totalTaxSet: m(0), lineItem: { isGiftCard: false } }] } }] });
 
     const daily = await ourDaily(db, shop, "2026-11-01", "2026-12-31");
     expect(daily.get("2026-11-04")).toEqual({ orders: 1, net: 1050 });
     expect(daily.get("2026-11-05")).toEqual({ orders: 1, net: 3784 });
     expect(daily.get("2026-11-26")).toEqual({ orders: 1, net: 6453 });
-    expect(daily.get("2026-12-02")).toBeUndefined();
+    expect(daily.get("2026-12-02")).toEqual({ orders: 0, net: 100 }); // Shopify: returnering −6453 + udligning 6553
 
     const reports = await orderReports(db, shop, new Date("2026-11-01T00:00:00Z"), new Date("2026-12-31T00:00:00Z"));
-    expect(reports.map((r) => [r.order_name, r.net_ex_vat])).toEqual([["#1011", 5162.4], ["#1009", 3427.2], ["#1007", 840]]);
+    // Økonomisk visning: #1011 er returneret (refusion afventer), så den tæller 0 kr.
+    expect(reports.map((r) => [r.order_name, r.net_ex_vat])).toEqual([["#1011", 0], ["#1009", 3427.2], ["#1007", 840]]);
   });
 });
 

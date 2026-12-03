@@ -73,6 +73,7 @@ export const ORDER_FIELDS = `
   lineItems(first: 250) { nodes { isGiftCard originalTotalSet { ${M} } totalDiscountSet { ${M} } taxLines { priceSet { ${M} } } } }
   shippingLines(first: 10) { nodes { discountedPriceSet { ${M} } taxLines { priceSet { ${M} } } } }
   refunds { legacyResourceId createdAt totalRefundedSet { ${M} } transactions(first: 10) { nodes { status } }
+    orderAdjustments(first: 20) { nodes { amountSet { ${M} } taxAmountSet { ${M} } } }
     refundLineItems(first: 250) { nodes { subtotalSet { ${M} } totalTaxSet { ${M} } lineItem { isGiftCard } } } }
 `;
 const JOURNEY_FIELDS = `
@@ -114,6 +115,7 @@ export interface OrderNode {
     createdAt: string;
     totalRefundedSet?: Money;
     transactions?: { nodes: { status: string }[] };
+    orderAdjustments?: { nodes: { amountSet: Money; taxAmountSet: Money }[] };
     refundLineItems: { nodes: { subtotalSet: Money; totalTaxSet: Money; lineItem: { isGiftCard: boolean } | null }[] };
   }[];
   customerJourneySummary?: { ready?: boolean; daysToConversion?: number | null; firstVisit?: Visit; lastVisit?: Visit } | null;
@@ -140,7 +142,14 @@ export interface MappedOrder {
   shopify_journey: Record<string, unknown> | null;
   giftcard_only: boolean;
   vat_derived: boolean;
-  refunds: { refund_id: string; created_at: string; returns_ex_vat: number; giftcard_amount: number; pending: boolean }[];
+  refunds: {
+    refund_id: string;
+    created_at: string;
+    returns_ex_vat: number;
+    giftcard_amount: number;
+    adjustments_amount: number;
+    pending: boolean;
+  }[];
 }
 
 const num = (m?: Money | null) => Number(m?.shopMoney?.amount ?? 0) || 0;
@@ -210,7 +219,16 @@ export function mapOrder(o: OrderNode, vatRate: number, deriveVat = false): Mapp
     }
     const tx = rf.transactions?.nodes ?? [];
     const pending = num(rf.totalRefundedSet) === 0 && tx.some((t) => t.status === "PENDING");
-    return { refund_id: String(rf.legacyResourceId), created_at: rf.createdAt, returns_ex_vat: r2(ret), giftcard_amount: r2(gift), pending };
+    // Penge refunderet uden varer (negativ) og udligning af ventende refusioner (positiv), som Shopify viser dem.
+    const adj = (rf.orderAdjustments?.nodes ?? []).reduce((a, x) => a + num(x.amountSet) - num(x.taxAmountSet), 0);
+    return {
+      refund_id: String(rf.legacyResourceId),
+      created_at: rf.createdAt,
+      returns_ex_vat: r2(ret),
+      giftcard_amount: r2(gift),
+      adjustments_amount: r2(adj),
+      pending,
+    };
   });
   const vid = o.customAttributes.find((a) => a.key === "_ks_vid")?.value ?? null;
   const cjs = o.customerJourneySummary;
@@ -264,11 +282,11 @@ export async function upsertOrder(db: Db, shop: Shop, m: MappedOrder): Promise<v
   );
   for (const rf of m.refunds) {
     await db.query(
-      `insert into ks.refunds (shop_id, refund_id, order_id, created_at, returns_ex_vat, giftcard_amount, pending)
-       values ($1,$2,$3,$4,$5,$6,$7)
+      `insert into ks.refunds (shop_id, refund_id, order_id, created_at, returns_ex_vat, giftcard_amount, adjustments_amount, pending)
+       values ($1,$2,$3,$4,$5,$6,$7,$8)
        on conflict (shop_id, refund_id) do update set returns_ex_vat = excluded.returns_ex_vat, created_at = excluded.created_at,
-         giftcard_amount = excluded.giftcard_amount, pending = excluded.pending`,
-      [shop.id, rf.refund_id, m.order_id, rf.created_at, rf.returns_ex_vat, rf.giftcard_amount, rf.pending],
+         giftcard_amount = excluded.giftcard_amount, adjustments_amount = excluded.adjustments_amount, pending = excluded.pending`,
+      [shop.id, rf.refund_id, m.order_id, rf.created_at, rf.returns_ex_vat, rf.giftcard_amount, rf.adjustments_amount, rf.pending],
     );
   }
   if (m.ks_vid) await recordLink(db, shop, m.order_id, m.ks_vid, "cart_attribute");
