@@ -121,7 +121,7 @@ export async function recordTouch(db: Db, shop: Shop, t: TouchRow): Promise<"sto
     `insert into ks.touchpoints
       (shop_id, visitor_id, session_id, landing_host, landing_path, utm_source, utm_medium, utm_campaign,
        utm_content, utm_term, utm_id, click_id_types, aff_params, referrer_host, new_session, consent, is_test)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text::jsonb,$14,$15,$16::text::jsonb,$17)`,
     [
       shop.id, t.visitor_id, t.session_id, t.landing_host, t.landing_path,
       t.utm.utm_source, t.utm.utm_medium, t.utm.utm_campaign, t.utm.utm_content, t.utm.utm_term, t.utm.utm_id,
@@ -156,7 +156,7 @@ export async function recordLink(
   for (const [k, v] of Object.entries(consent)) if (typeof v === "boolean") c[k.slice(0, 40)] = v;
   await db.query(
     `insert into ks.order_links (shop_id, order_id, visitor_id, method, consent)
-     values ($1,$2,$3,$4,$5)
+     values ($1,$2,$3,$4,$5::text::jsonb)
      on conflict (shop_id, order_id, method) do update set visitor_id = excluded.visitor_id`,
     [shop.id, orderId, visitorId, method, JSON.stringify(c)],
   );

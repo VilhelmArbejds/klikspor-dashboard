@@ -1,3 +1,6 @@
+import "@fontsource-variable/bricolage-grotesque";
+import "@fontsource-variable/inter";
+import "@fontsource/jetbrains-mono/500.css";
 import "./globals.css";
 import type { ReactNode } from "react";
 

@@ -278,7 +278,7 @@ export async function upsertOrder(db: Db, shop: Shop, m: MappedOrder): Promise<v
     `insert into ks.orders (shop_id, order_id, order_name, created_at, source_name, is_test, cancelled_at, financial_status,
        currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat, discount_codes, tags,
        ks_vid, shopify_journey, updated_at, giftcard_only, vat_derived, platform_test, synced_at)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22, now())
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text::jsonb,$19,$20,$21,$22, now())
      on conflict (shop_id, order_id) do update set
        order_name = excluded.order_name, created_at = excluded.created_at, source_name = excluded.source_name,
        is_test = excluded.is_test, cancelled_at = excluded.cancelled_at, financial_status = excluded.financial_status,

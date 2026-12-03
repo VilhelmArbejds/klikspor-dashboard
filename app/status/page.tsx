@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { currentShop } from "@/lib/shopctx";
+import { currentShop, listShopIds } from "@/lib/shopctx";
 import { orderReports, channelTotals } from "@/lib/report";
 import { MODELS, MODEL_IDS } from "@/lib/attribution";
 import { classify, CHANNELS, RULES_VERSION } from "@/lib/channels";
@@ -18,7 +18,8 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
   const includeTest = sp.test === "1";
   const days = Math.min(365, Math.max(1, Number(sp.dage ?? 30) || 30));
   const d = db();
-  const shop = await currentShop(d);
+  const ids = await listShopIds(d);
+  const shop = await currentShop(d, sp.shop && ids.includes(sp.shop) ? sp.shop : undefined);
   const tz = shop.timezone;
   const dt = new Intl.DateTimeFormat("da-DK", { timeZone: tz, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const to = new Date(Date.now() + 60_000);
@@ -57,7 +58,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
   const lastNightly = runs.find((r) => r.kind === "nightly");
   const totals = Object.fromEntries(MODEL_IDS.map((m) => [m, channelTotals(reports, m)]));
   const channelIds = [...new Set(MODEL_IDS.flatMap((m) => totals[m].map((t) => t.channel.id)))];
-  const q = (o: Record<string, string>) => "?" + new URLSearchParams({ dage: String(days), ...(includeTest ? { test: "1" } : {}), ...o }).toString();
+  const q = (o: Record<string, string>) => "?" + new URLSearchParams({ shop: shop.id, dage: String(days), ...(includeTest ? { test: "1" } : {}), ...o }).toString();
 
   return (
     <main>
@@ -66,7 +67,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
         <h1>{shop.name}: status</h1>
         <p className="sub">
           Sidste {days} dage · {includeTest ? <>med testdata (<a href={q({ test: "0" })}>skjul</a>)</> : <>uden testdata (<a href={q({ test: "1" })}>vis</a>)</>} ·{" "}
-          {[7, 30, 90].map((n) => <a key={n} href={"?" + new URLSearchParams({ dage: String(n), ...(includeTest ? { test: "1" } : {}) })} style={{ marginRight: 8 }}>{n} dage</a>)}
+          {[7, 30, 90].map((n) => <a key={n} href={q({ dage: String(n) })} style={{ marginRight: 8 }}>{n} dage</a>)} · <a href={"/?" + new URLSearchParams({ shop: shop.id })}>Dashboard</a>
         </p>
       </div>
 

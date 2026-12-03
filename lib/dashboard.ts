@@ -1,0 +1,179 @@
+import type { Db } from "./db";
+import type { Shop } from "./collect";
+import { CHANNELS, type ChannelGroup } from "./channels";
+import { MODELS, MODEL_IDS, type ModelId } from "./attribution";
+import { orderReports } from "./report";
+import { RECON_TOLERANCE } from "./recon";
+
+/** Farver pr. kanal (lyse og mørke varianter styres i CSS via --c-<id>). */
+export const CHANNEL_COLOR: Record<string, string> = {
+  google_ads: "#eb6834", microsoft_ads: "#2f8fd8", meta_ads: "#2a78d6", tiktok_ads: "#6250d6", pinterest_ads: "#c8232c",
+  linkedin_ads: "#0a66c2", snapchat_ads: "#e0c600", x_ads: "#444b55", other_paid: "#9a6b3f",
+  aff_partnerads: "#eda100", aff_adtraction: "#d98e00", aff_awin: "#f0b84a", aff_tradedoubler: "#c27c00", aff_heylink: "#ffb020", aff_other: "#b98a2e",
+  pricerunner: "#e87ba4", prisjagt: "#d0628d", vivino: "#a8326e",
+  email: "#1baf7a", organic_search: "#008300", ai_search: "#5aa469", organic_social: "#7fb800",
+  other_campaign: "#8a8f6e", referral: "#7d8fa0", direct: "#5b6b66", unknown: "#a3ada9",
+};
+
+export interface DashChannel {
+  id: string;
+  name: string;
+  group: ChannelGroup;
+  paid: boolean;
+  color: string;
+}
+
+export interface DashOrder {
+  id: string;
+  name: string;
+  at: string; // ISO
+  day: string; // YYYY-MM-DD i shoppens tidszone
+  net: number;
+  test: boolean;
+  methods: string[];
+  journey: { c: string; at: string }[];
+  days: number | null;
+  credits: Record<ModelId, [string, number][]>;
+}
+
+export interface DashData {
+  shop: { id: string; name: string; domain: string; isDemo: boolean; timezone: string; vatDerived: boolean; vatRate: number };
+  shops: { id: string; name: string; isDemo: boolean }[];
+  period: { days: number; from: string; to: string; dates: string[] };
+  includeTest: boolean;
+  models: { id: ModelId; name: string; desc: string }[];
+  channels: Record<string, DashChannel>;
+  orders: DashOrder[];
+  prev: { orders: number; net: number; linked: number };
+  recon: { checked: number; bad: string[]; lastChecked: string | null; note: string | null };
+  consent: { sessions: number; visitors: number; sources: number };
+  lookbackDays: number;
+  generatedAt: string;
+}
+
+const dayIn = (d: Date, tz: string) => d.toLocaleDateString("sv-SE", { timeZone: tz });
+
+export async function listShops(db: Db) {
+  return db.query<{ id: string; name: string; is_demo: boolean }>(
+    "select id, name, is_demo from ks.shops order by is_demo, name",
+  );
+}
+
+/**
+ * Alt, dashboardet viser for én shop og én periode, i én serialiserbar pakke.
+ * Fordelingen pr. model er regnet på serveren; klienten summerer kun.
+ */
+export async function dashboardData(
+  db: Db,
+  shop: Shop & { name: string; is_demo?: boolean; derive_vat?: boolean },
+  days: number,
+  includeTest: boolean,
+): Promise<DashData> {
+  const tz = shop.timezone;
+  const today = dayIn(new Date(), tz);
+  const toDate = new Date(Date.now() + 60_000);
+  const fromDay = new Date(Date.parse(today + "T00:00:00Z") - (days - 1) * 86_400_000).toISOString().slice(0, 10);
+  // Periodestart = midnat lokal tid. Forskydning findes ud fra tidszonens offset den dag.
+  const offsetMin = (() => {
+    const d = new Date(fromDay + "T12:00:00Z");
+    const local = new Date(d.toLocaleString("en-US", { timeZone: tz }));
+    const utc = new Date(d.toLocaleString("en-US", { timeZone: "UTC" }));
+    return Math.round((local.getTime() - utc.getTime()) / 60_000);
+  })();
+  const from = new Date(Date.parse(fromDay + "T00:00:00Z") - offsetMin * 60_000);
+  const prevFrom = new Date(from.getTime() - days * 86_400_000);
+
+  const [reports, prevRows, reconRows, consentRows, shops] = await Promise.all([
+    orderReports(db, shop, from, toDate, { includeTest }),
+    db.query<{ orders: string; net: string | null; linked: string }>(
+      `select count(*) as orders,
+              sum(o.gross_ex_vat - o.discounts_ex_vat - coalesce((
+                select sum(r.returns_ex_vat + greatest(0, -r.adjustments_amount) / case when o.vat_derived then 1 + s.vat_rate else 1 end)
+                from ks.refunds r where r.shop_id = o.shop_id and r.order_id = o.order_id), 0)) as net,
+              count(*) filter (where exists (select 1 from ks.order_links l where l.shop_id = o.shop_id and l.order_id = o.order_id)) as linked
+       from ks.orders o join ks.shops s on s.id = o.shop_id
+       where o.shop_id = $1 and o.created_at >= $2 and o.created_at < $3 and o.cancelled_at is null
+         and not o.giftcard_only and o.source_name = any($4::text[]) and ($5 or not o.is_test)`,
+      [shop.id, prevFrom.toISOString(), from.toISOString(), shop.order_sources, includeTest],
+    ),
+    db.query<{ day: string; ks_orders: number; ks_net_ex_vat: string; shop_orders: number | null; shop_net_ex_vat: string | null; checked_at: Date; note: string | null }>(
+      `select to_char(day, 'YYYY-MM-DD') as day, ks_orders, ks_net_ex_vat, shop_orders, shop_net_ex_vat, checked_at, note
+       from ks.recon_daily where shop_id = $1 and day >= $2::date order by day`,
+      [shop.id, fromDay],
+    ),
+    db.query<{ sessions: string; visitors: string; n: string }>(
+      `select count(distinct session_id) as sessions, count(distinct visitor_id) as visitors, count(*) as n
+       from ks.touchpoints where shop_id = $1 and occurred_at >= $2 and ($3 or not is_test)`,
+      [shop.id, from.toISOString(), includeTest],
+    ),
+    listShops(db),
+  ]);
+
+  const used = new Set<string>(["unknown", "direct"]);
+  const orders: DashOrder[] = reports.map((r) => {
+    for (const t of r.journey) used.add(t.channel.id);
+    for (const m of MODEL_IDS) for (const c of r.credits[m]) used.add(c.channel.id);
+    return {
+      id: r.order_id,
+      name: r.order_name,
+      at: r.created_at.toISOString(),
+      day: dayIn(r.created_at, tz),
+      net: r.net_ex_vat,
+      test: r.is_test,
+      methods: r.link_methods,
+      journey: r.journey.map((t) => ({ c: t.channel.id, at: t.at.toISOString() })),
+      days: r.days,
+      credits: Object.fromEntries(
+        MODEL_IDS.map((m) => [m, r.credits[m].map((c) => [c.channel.id, Math.round(c.weight * 1e6) / 1e6] as [string, number])]),
+      ) as Record<ModelId, [string, number][]>,
+    };
+  });
+
+  const channels: Record<string, DashChannel> = {};
+  for (const id of used) {
+    const c = CHANNELS[id as keyof typeof CHANNELS];
+    if (c) channels[id] = { id, name: c.name, group: c.group, paid: c.paid, color: CHANNEL_COLOR[id] ?? "#7d8fa0" };
+  }
+
+  const dates: string[] = [];
+  for (let t = Date.parse(fromDay + "T00:00:00Z"); t <= Date.parse(today + "T00:00:00Z"); t += 86_400_000) {
+    dates.push(new Date(t).toISOString().slice(0, 10));
+  }
+
+  const checked = reconRows.filter((r) => r.shop_orders !== null);
+  const bad = checked
+    .filter((r) => r.shop_orders !== r.ks_orders || Math.abs(Number(r.shop_net_ex_vat) - Number(r.ks_net_ex_vat)) > RECON_TOLERANCE)
+    .map((r) => r.day);
+  const lastChecked = reconRows.reduce<Date | null>((a, r) => (!a || new Date(r.checked_at) > a ? new Date(r.checked_at) : a), null);
+
+  return {
+    shop: {
+      id: shop.id,
+      name: shop.name,
+      domain: shop.domain,
+      isDemo: !!shop.is_demo,
+      timezone: tz,
+      vatDerived: !!shop.derive_vat,
+      vatRate: Number(shop.vat_rate),
+    },
+    shops: shops.map((s) => ({ id: s.id, name: s.name, isDemo: s.is_demo })),
+    period: { days, from: fromDay, to: today, dates },
+    includeTest,
+    models: MODEL_IDS.map((id) => ({ id, name: MODELS[id].name, desc: MODELS[id].desc })),
+    channels,
+    orders,
+    prev: {
+      orders: Number(prevRows[0]?.orders ?? 0),
+      net: Math.round(Number(prevRows[0]?.net ?? 0) * 100) / 100,
+      linked: Number(prevRows[0]?.linked ?? 0),
+    },
+    recon: { checked: checked.length, bad, lastChecked: lastChecked?.toISOString() ?? null, note: reconRows.find((r) => r.note)?.note ?? null },
+    consent: {
+      sessions: Number(consentRows[0]?.sessions ?? 0),
+      visitors: Number(consentRows[0]?.visitors ?? 0),
+      sources: Number(consentRows[0]?.n ?? 0),
+    },
+    lookbackDays: shop.lookback_days,
+    generatedAt: new Date().toISOString(),
+  };
+}

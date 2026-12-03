@@ -14,9 +14,13 @@
     "test": "vitest run",
     "migrate": "tsx scripts/migrate.ts",
     "shopify:setup": "tsx scripts/shopify-setup.ts",
-    "sync": "tsx scripts/sync.ts"
+    "sync": "tsx scripts/sync.ts",
+    "seed:demo": "tsx scripts/seed-demo.ts"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.0",
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
     "next": "^16.5.0",
     "postgres": "^3.4.10",
     "react": "^19.3.1",

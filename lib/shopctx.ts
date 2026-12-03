@@ -1,10 +1,13 @@
 import type { Db } from "./db";
 import type { Shop } from "./collect";
 
-/** v1 kører én Shopify-shop pr. deployment; id'et kommer fra KS_SHOP_ID (standard: osterreich). */
-export async function currentShop(db: Db): Promise<Shop> {
-  const id = process.env.KS_SHOP_ID ?? "osterreich";
-  const [shop] = await db.query<Shop>("select * from ks.shops where id = $1", [id]);
+/**
+ * Den valgte shop. Uden id: KS_SHOP_ID eller første rigtige (ikke-demo) shop.
+ * Shopify-nøgler ligger indtil videre i miljøvariabler for én shop; dashboardet kan vise alle shops i databasen.
+ */
+export async function currentShop(db: Db, id?: string): Promise<Shop & { name: string; is_demo?: boolean; derive_vat?: boolean }> {
+  id ??= process.env.KS_SHOP_ID ?? "osterreich";
+  const [shop] = await db.query<Shop & { name: string; is_demo?: boolean; derive_vat?: boolean }>("select * from ks.shops where id = $1", [id]);
   if (!shop) throw new Error(`Shop '${id}' findes ikke. Kør migrationerne.`);
   return shop;
 }
@@ -19,4 +22,8 @@ export async function logRun<T>(db: Db, shop: Shop, kind: string, fn: () => Prom
     await db.query("update ks.sync_runs set finished_at = now(), ok = false, message = $2 where id = $1", [id, (e as Error).message.slice(0, 500)]);
     throw e;
   }
+}
+
+export async function listShopIds(db: Db): Promise<string[]> {
+  return (await db.query<{ id: string }>("select id from ks.shops order by id")).map((r) => r.id);
 }
