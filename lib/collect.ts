@@ -13,6 +13,7 @@ export interface Shop {
   timezone: string;
   order_sources: string[];
   lookback_days: number;
+  derive_vat?: boolean;
 }
 
 const ID = /^[A-Za-z0-9_-]{8,64}$/;

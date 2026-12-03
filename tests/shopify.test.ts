@@ -16,7 +16,9 @@ describe("Shopify-ordre → Klikspor", () => {
     expect(o.gross_ex_vat).toBe(320);
     expect(o.discounts_ex_vat).toBe(32);
     expect(o.shipping_ex_vat).toBe(39.2);
-    expect(o.refunds).toEqual([{ refund_id: "991", created_at: "2026-12-12T09:00:00Z", returns_ex_vat: 144 }]);
+    expect(o.refunds).toEqual([{ refund_id: "991", created_at: "2026-12-12T09:00:00Z", returns_ex_vat: 144, giftcard_amount: 0, pending: false }]);
+    expect(o.giftcard_only).toBe(false);
+    expect(o.vat_derived).toBe(false);
     expect(o.ks_vid).toBe("visitor_abc123");
     expect(o.discount_codes).toEqual(["JUL10"]);
     expect((o.shopify_journey as { first: { referrer_host: string } }).first.referrer_host).toBe("www.google.com");
@@ -43,6 +45,84 @@ describe("Shopify-ordre → Klikspor", () => {
     expect(verifyWebhook(body, sig, "forkert")).toBe(false);
     expect(verifyWebhook(body + " ", sig, "hemmelig")).toBe(false);
     expect(verifyWebhook(body, null, "hemmelig")).toBe(false);
+  });
+});
+
+describe("fund fra osterreich.dk (3. dec.)", () => {
+  const m = (a: number) => ({ shopMoney: { amount: String(a) } });
+  const noTax = (over: Parameters<typeof sampleOrder>[0] = {}) =>
+    sampleOrder({
+      lineItems: { nodes: [{ isGiftCard: false, originalTotalSet: m(4284), totalDiscountSet: m(0), taxLines: [] }] },
+      shippingLines: { nodes: [{ discountedPriceSet: m(100), taxLines: [] }] },
+      refunds: [],
+      ...over,
+    });
+
+  it("Shopify uden moms: Klikspor trækker 25 % ud, når derive_vat er slået til", () => {
+    const o = mapOrder(noTax(), 0.25, true);
+    expect(o.vat_derived).toBe(true);
+    expect(o.gross_ex_vat).toBe(3427.2);
+    expect(o.shipping_ex_vat).toBe(80);
+    const raw = mapOrder(noTax(), 0.25, false);
+    expect(raw.vat_derived).toBe(false);
+    expect(raw.gross_ex_vat).toBe(4284);
+  });
+
+  it("gavekort-ordre tæller ikke, men refusionen af gavekortet gør (som i Shopify)", () => {
+    const o = mapOrder(
+      sampleOrder({
+        lineItems: { nodes: [{ isGiftCard: true, originalTotalSet: m(500), totalDiscountSet: m(0), taxLines: [] }] },
+        shippingLines: { nodes: [] },
+        refunds: [{ legacyResourceId: "1", createdAt: "2026-11-05T11:12:49Z", totalRefundedSet: m(500), transactions: { nodes: [{ status: "SUCCESS" }] },
+          refundLineItems: { nodes: [] } }],
+      }),
+      0.25,
+      true,
+    );
+    expect(o.giftcard_only).toBe(true);
+    expect(o.gross_ex_vat).toBe(0);
+  });
+
+  it("ventende refusion markeres pending", () => {
+    const o = mapOrder(
+      noTax({
+        refunds: [{ legacyResourceId: "2", createdAt: "2026-12-02T15:20:05Z", totalRefundedSet: m(0), transactions: { nodes: [{ status: "PENDING" }] },
+          refundLineItems: { nodes: [{ subtotalSet: m(4284), totalTaxSet: m(0), lineItem: { isGiftCard: false } }] } }],
+      }),
+      0.25,
+      true,
+    );
+    expect(o.refunds[0]).toMatchObject({ pending: true, returns_ex_vat: 3427.2 });
+  });
+
+  it("afstemningen gengiver Shopifys tal for 4.-5. nov. og 2. dec.", async () => {
+    const db = await testDb();
+    const shop = (await shopByKey(db, KEY))!;
+    expect(shop.derive_vat).toBe(true);
+    const giftRefund = { legacyResourceId: "11", createdAt: "2026-11-05T11:12:49Z", totalRefundedSet: m(500), transactions: { nodes: [{ status: "SUCCESS" }] },
+      refundLineItems: { nodes: [{ subtotalSet: m(500), totalTaxSet: m(0), lineItem: { isGiftCard: true } }] } };
+    const put = (o: Parameters<typeof sampleOrder>[0]) => upsertOrder(db, shop, mapOrder(sampleOrder(o), 0.25, true));
+    await put({ legacyResourceId: "1007", name: "#1007", createdAt: "2026-11-04T08:06:00Z", customAttributes: [], refunds: [], shippingLines: { nodes: [] },
+      lineItems: { nodes: [{ isGiftCard: false, originalTotalSet: m(1050), totalDiscountSet: m(0), taxLines: [] }] } });
+    await put({ legacyResourceId: "1008", name: "#1008", createdAt: "2026-11-04T16:47:00Z", customAttributes: [], shippingLines: { nodes: [] },
+      lineItems: { nodes: [{ isGiftCard: true, originalTotalSet: m(500), totalDiscountSet: m(0), taxLines: [] }] }, refunds: [giftRefund] });
+    await put({ legacyResourceId: "1009", name: "#1009", createdAt: "2026-11-05T09:08:00Z", customAttributes: [], refunds: [],
+      shippingLines: { nodes: [{ discountedPriceSet: m(100), taxLines: [] }] },
+      lineItems: { nodes: [{ isGiftCard: false, originalTotalSet: m(4284), totalDiscountSet: m(0), taxLines: [] }] } });
+    await put({ legacyResourceId: "1011", name: "#1011", createdAt: "2026-11-26T17:18:00Z", customAttributes: [],
+      shippingLines: { nodes: [{ discountedPriceSet: m(100), taxLines: [] }] },
+      lineItems: { nodes: [{ isGiftCard: false, originalTotalSet: m(6453), totalDiscountSet: m(0), taxLines: [] }] },
+      refunds: [{ legacyResourceId: "12", createdAt: "2026-12-02T15:20:05Z", totalRefundedSet: m(0), transactions: { nodes: [{ status: "PENDING" }] },
+        refundLineItems: { nodes: [{ subtotalSet: m(6453), totalTaxSet: m(0), lineItem: { isGiftCard: false } }] } }] });
+
+    const daily = await ourDaily(db, shop, "2026-11-01", "2026-12-31");
+    expect(daily.get("2026-11-04")).toEqual({ orders: 1, net: 1050 });
+    expect(daily.get("2026-11-05")).toEqual({ orders: 1, net: 3784 });
+    expect(daily.get("2026-11-26")).toEqual({ orders: 1, net: 6453 });
+    expect(daily.get("2026-12-02")).toBeUndefined();
+
+    const reports = await orderReports(db, shop, new Date("2026-11-01T00:00:00Z"), new Date("2026-12-31T00:00:00Z"));
+    expect(reports.map((r) => [r.order_name, r.net_ex_vat])).toEqual([["#1011", 5162.4], ["#1009", 3427.2], ["#1007", 840]]);
   });
 });
 

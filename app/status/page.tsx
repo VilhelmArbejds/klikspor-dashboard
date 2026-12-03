@@ -3,6 +3,7 @@ import { currentShop } from "@/lib/shopctx";
 import { orderReports, channelTotals } from "@/lib/report";
 import { MODELS, MODEL_IDS } from "@/lib/attribution";
 import { classify, CHANNELS, RULES_VERSION } from "@/lib/channels";
+import { RECON_TOLERANCE } from "@/lib/recon";
 
 export const dynamic = "force-dynamic";
 
@@ -51,7 +52,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
   const viaPixel = reports.filter((r) => r.link_methods.includes("pixel")).length;
   const viaCart = reports.filter((r) => r.link_methods.includes("cart_attribute")).length;
   const reconChecked = recon.filter((r) => r.shop_orders !== null);
-  const reconBad = reconChecked.filter((r) => r.shop_orders !== r.ks_orders || Math.abs(Number(r.shop_net_ex_vat) - Number(r.ks_net_ex_vat)) >= 0.01);
+  const reconBad = reconChecked.filter((r) => r.shop_orders !== r.ks_orders || Math.abs(Number(r.shop_net_ex_vat) - Number(r.ks_net_ex_vat)) > RECON_TOLERANCE);
   const reconNote = recon.find((r) => r.note)?.note;
   const lastNightly = runs.find((r) => r.kind === "nightly");
   const totals = Object.fromEntries(MODEL_IDS.map((m) => [m, channelTotals(reports, m)]));
@@ -163,7 +164,8 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
       <section className="card">
         <h2>Afstemning pr. dag</h2>
         <p className="sub" style={{ marginBottom: 12 }}>
-          Klikspor mod Shopifys salgsrapport for onlinebutikken (ordrer og nettosalg ekskl. moms; returneringer på refusionsdagen).
+          Klikspor mod Shopifys salgsrapport for onlinebutikken: ordrer og nettosalg, returneringer på refusionsdagen, ventende refusioner først når de er gennemført.
+          {shop.derive_vat && <> <span className="pill warn">Shopify beregner ingen moms</span> Beløbene her er derfor på Shopifys grundlag (inkl. moms). Resten af siden er ekskl. moms, udregnet med {nf0.format(Number(shop.vat_rate) * 100)} %.</>}
           {reconNote && <> <span className="pill warn">Shopify-tal kunne ikke hentes</span> <span className="muted">{reconNote}</span></>}
         </p>
         <div className="tbox">
@@ -172,7 +174,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
             <tbody>
               {recon.filter((r) => r.ks_orders || Number(r.ks_net_ex_vat) || r.shop_orders || Number(r.shop_net_ex_vat ?? 0)).map((r) => {
                 const checked = r.shop_orders !== null;
-                const ok = checked && r.shop_orders === r.ks_orders && Math.abs(Number(r.shop_net_ex_vat) - Number(r.ks_net_ex_vat)) < 0.01;
+                const ok = checked && r.shop_orders === r.ks_orders && Math.abs(Number(r.shop_net_ex_vat) - Number(r.ks_net_ex_vat)) <= RECON_TOLERANCE;
                 return (
                   <tr key={r.day}>
                     <td>{r.day}</td>

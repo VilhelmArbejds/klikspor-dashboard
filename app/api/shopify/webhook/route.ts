@@ -27,7 +27,7 @@ export async function POST(req: Request) {
   try {
     await logRun(d, shop, `webhook:${topic}`, async () => {
       const node = await fetchOrder(c, orderId);
-      if (node) await upsertOrder(d, shop, mapOrder(node, Number(shop.vat_rate)));
+      if (node) await upsertOrder(d, shop, mapOrder(node, Number(shop.vat_rate), !!shop.derive_vat));
       return { orders: node ? 1 : 0, message: orderId, result: null };
     });
   } catch (e) {

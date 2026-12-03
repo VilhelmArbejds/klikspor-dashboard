@@ -72,7 +72,8 @@ export const ORDER_FIELDS = `
   totalPriceSet { ${M} }
   lineItems(first: 250) { nodes { isGiftCard originalTotalSet { ${M} } totalDiscountSet { ${M} } taxLines { priceSet { ${M} } } } }
   shippingLines(first: 10) { nodes { discountedPriceSet { ${M} } taxLines { priceSet { ${M} } } } }
-  refunds { legacyResourceId createdAt refundLineItems(first: 250) { nodes { subtotalSet { ${M} } totalTaxSet { ${M} } lineItem { isGiftCard } } } }
+  refunds { legacyResourceId createdAt totalRefundedSet { ${M} } transactions(first: 10) { nodes { status } }
+    refundLineItems(first: 250) { nodes { subtotalSet { ${M} } totalTaxSet { ${M} } lineItem { isGiftCard } } } }
 `;
 const JOURNEY_FIELDS = `
   customerJourneySummary {
@@ -111,6 +112,8 @@ export interface OrderNode {
   refunds: {
     legacyResourceId: string;
     createdAt: string;
+    totalRefundedSet?: Money;
+    transactions?: { nodes: { status: string }[] };
     refundLineItems: { nodes: { subtotalSet: Money; totalTaxSet: Money; lineItem: { isGiftCard: boolean } | null }[] };
   }[];
   customerJourneySummary?: { ready?: boolean; daysToConversion?: number | null; firstVisit?: Visit; lastVisit?: Visit } | null;
@@ -135,7 +138,9 @@ export interface MappedOrder {
   tags: string[];
   ks_vid: string | null;
   shopify_journey: Record<string, unknown> | null;
-  refunds: { refund_id: string; created_at: string; returns_ex_vat: number }[];
+  giftcard_only: boolean;
+  vat_derived: boolean;
+  refunds: { refund_id: string; created_at: string; returns_ex_vat: number; giftcard_amount: number; pending: boolean }[];
 }
 
 const num = (m?: Money | null) => Number(m?.shopMoney?.amount ?? 0) || 0;
@@ -161,16 +166,23 @@ function visit(v: Visit) {
  * Omregner en Shopify-ordre til Klikspors felter, ekskl. moms som i Shopifys salgsrapporter:
  * bruttosalg = varer til normalpris, rabat = rabat på varer, fragt og gavekort holdes ude.
  * Med priser inkl. moms trækkes momsen ud linje for linje med linjens egen sats.
+ * deriveVat: hvis Shopify slet ingen moms har beregnet på ordren, trækkes vatRate ud (vat_derived = true).
  */
-export function mapOrder(o: OrderNode, vatRate: number): MappedOrder {
+export function mapOrder(o: OrderNode, vatRate: number, deriveVat = false): MappedOrder {
+  const goods = o.lineItems.nodes.filter((li) => !li.isGiftCard);
+  const anyTax =
+    goods.some((li) => sumTax(li.taxLines) > 0) || o.shippingLines.nodes.some((s) => sumTax(s.taxLines) > 0);
+  const derived = deriveVat && o.taxesIncluded && vatRate > 0 && !anyTax && goods.length > 0;
   let gross = 0;
   let disc = 0;
-  for (const li of o.lineItems.nodes) {
-    if (li.isGiftCard) continue;
+  for (const li of goods) {
     const orig = num(li.originalTotalSet);
     const d = num(li.totalDiscountSet);
     const tax = sumTax(li.taxLines);
-    if (o.taxesIncluded) {
+    if (derived) {
+      gross += orig / (1 + vatRate);
+      disc += d / (1 + vatRate);
+    } else if (o.taxesIncluded) {
       const netIncl = orig - d;
       const rate = netIncl > 0 && tax > 0 ? tax / (netIncl - tax) : tax > 0 ? vatRate : netIncl > 0 ? 0 : vatRate;
       gross += orig / (1 + rate);
@@ -183,16 +195,22 @@ export function mapOrder(o: OrderNode, vatRate: number): MappedOrder {
   let shipping = 0;
   for (const s of o.shippingLines.nodes) {
     const amt = num(s.discountedPriceSet);
-    shipping += o.taxesIncluded ? amt - sumTax(s.taxLines) : amt;
+    shipping += derived ? amt / (1 + vatRate) : o.taxesIncluded ? amt - sumTax(s.taxLines) : amt;
   }
   const refunds = o.refunds.map((rf) => {
     let ret = 0;
+    let gift = 0;
     for (const rl of rf.refundLineItems.nodes) {
-      if (rl.lineItem?.isGiftCard) continue;
       const sub = num(rl.subtotalSet);
-      ret += o.taxesIncluded ? sub - num(rl.totalTaxSet) : sub;
+      if (rl.lineItem?.isGiftCard) {
+        gift += sub; // gavekort er uden moms
+        continue;
+      }
+      ret += derived ? sub / (1 + vatRate) : o.taxesIncluded ? sub - num(rl.totalTaxSet) : sub;
     }
-    return { refund_id: String(rf.legacyResourceId), created_at: rf.createdAt, returns_ex_vat: r2(ret) };
+    const tx = rf.transactions?.nodes ?? [];
+    const pending = num(rf.totalRefundedSet) === 0 && tx.some((t) => t.status === "PENDING");
+    return { refund_id: String(rf.legacyResourceId), created_at: rf.createdAt, returns_ex_vat: r2(ret), giftcard_amount: r2(gift), pending };
   });
   const vid = o.customAttributes.find((a) => a.key === "_ks_vid")?.value ?? null;
   const cjs = o.customerJourneySummary;
@@ -217,6 +235,8 @@ export function mapOrder(o: OrderNode, vatRate: number): MappedOrder {
     shopify_journey: cjs
       ? { ready: cjs.ready ?? null, days_to_conversion: cjs.daysToConversion ?? null, first: visit(cjs.firstVisit ?? null), last: visit(cjs.lastVisit ?? null) }
       : null,
+    giftcard_only: goods.length === 0,
+    vat_derived: derived,
     refunds,
   };
 }
@@ -225,27 +245,30 @@ export async function upsertOrder(db: Db, shop: Shop, m: MappedOrder): Promise<v
   await db.query(
     `insert into ks.orders (shop_id, order_id, order_name, created_at, source_name, is_test, cancelled_at, financial_status,
        currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat, discount_codes, tags,
-       ks_vid, shopify_journey, updated_at, synced_at)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19, now())
+       ks_vid, shopify_journey, updated_at, giftcard_only, vat_derived, synced_at)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21, now())
      on conflict (shop_id, order_id) do update set
        order_name = excluded.order_name, created_at = excluded.created_at, source_name = excluded.source_name,
        is_test = excluded.is_test, cancelled_at = excluded.cancelled_at, financial_status = excluded.financial_status,
        currency = excluded.currency, taxes_included = excluded.taxes_included, gross_ex_vat = excluded.gross_ex_vat,
        discounts_ex_vat = excluded.discounts_ex_vat, shipping_ex_vat = excluded.shipping_ex_vat,
        total_incl_vat = excluded.total_incl_vat, discount_codes = excluded.discount_codes, tags = excluded.tags,
-       ks_vid = excluded.ks_vid, shopify_journey = excluded.shopify_journey, updated_at = excluded.updated_at, synced_at = now()`,
+       ks_vid = excluded.ks_vid, shopify_journey = excluded.shopify_journey, updated_at = excluded.updated_at,
+       giftcard_only = excluded.giftcard_only, vat_derived = excluded.vat_derived, synced_at = now()`,
     [
       shop.id, m.order_id, m.order_name, m.created_at, m.source_name, m.is_test, m.cancelled_at, m.financial_status,
       m.currency, m.taxes_included, m.gross_ex_vat, m.discounts_ex_vat, m.shipping_ex_vat, m.total_incl_vat,
       m.discount_codes, m.tags, m.ks_vid, m.shopify_journey ? JSON.stringify(m.shopify_journey) : null, m.updated_at,
+      m.giftcard_only, m.vat_derived,
     ],
   );
   for (const rf of m.refunds) {
     await db.query(
-      `insert into ks.refunds (shop_id, refund_id, order_id, created_at, returns_ex_vat)
-       values ($1,$2,$3,$4,$5)
-       on conflict (shop_id, refund_id) do update set returns_ex_vat = excluded.returns_ex_vat, created_at = excluded.created_at`,
-      [shop.id, rf.refund_id, m.order_id, rf.created_at, rf.returns_ex_vat],
+      `insert into ks.refunds (shop_id, refund_id, order_id, created_at, returns_ex_vat, giftcard_amount, pending)
+       values ($1,$2,$3,$4,$5,$6,$7)
+       on conflict (shop_id, refund_id) do update set returns_ex_vat = excluded.returns_ex_vat, created_at = excluded.created_at,
+         giftcard_amount = excluded.giftcard_amount, pending = excluded.pending`,
+      [shop.id, rf.refund_id, m.order_id, rf.created_at, rf.returns_ex_vat, rf.giftcard_amount, rf.pending],
     );
   }
   if (m.ks_vid) await recordLink(db, shop, m.order_id, m.ks_vid, "cart_attribute");
@@ -295,7 +318,7 @@ export async function syncOrders(db: Db, shop: Shop, c: ShopifyCreds, since: str
       ),
     );
     for (const node of data.orders.nodes) {
-      await upsertOrder(db, shop, mapOrder(node, vat));
+      await upsertOrder(db, shop, mapOrder(node, vat, !!shop.derive_vat));
       n++;
     }
     cursor = data.orders.pageInfo.hasNextPage ? data.orders.pageInfo.endCursor : null;

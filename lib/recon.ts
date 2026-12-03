@@ -8,26 +8,32 @@ export interface DayTotals {
 }
 
 /**
- * Klikspors tal pr. dag, opgjort som Shopifys salgsrapport for onlinebutikken:
- * salg (brutto − rabat, ekskl. moms og fragt) på ordredagen, returneringer på refusionsdagen.
- * Testordrer og andre salgskanaler (fx POS) er udeladt. Annullerede ordrer tæller med her,
- * fordi Shopify bogfører annulleringen som en returnering.
+ * Klikspors tal pr. dag, opgjort på samme grundlag som Shopifys salgsrapport for onlinebutikken:
+ * salg (brutto − rabat, ekskl. fragt) på ordredagen, returneringer på refusionsdagen.
+ * - Testordrer og andre salgskanaler (fx POS i butikken) er udeladt.
+ * - Ordrer med kun gavekort tæller ikke som ordre, men refusion af gavekort tæller som returnering (som i Shopify).
+ * - Ventende refusioner (pengene ikke sendt) tæller først, når de er gennemført.
+ * - Har Klikspor selv trukket momsen ud (vat_derived), lægges den på igen her, fordi Shopify så heller ikke har moms.
+ * Annullerede ordrer tæller med, fordi Shopify bogfører annulleringen som en returnering.
  */
 export async function ourDaily(db: Db, shop: Shop, from: string, to: string): Promise<Map<string, DayTotals>> {
   const rows = await db.query<{ day: string; orders: string | number; net: string | number }>(
-    `with valid as (
-       select order_id, created_at, gross_ex_vat - discounts_ex_vat as sales
-       from ks.orders
-       where shop_id = $1 and not is_test and source_name = any($2::text[])
+    `with base as (
+       select o.order_id, o.created_at, o.giftcard_only,
+              (o.gross_ex_vat - o.discounts_ex_vat) as sales,
+              case when o.vat_derived then 1 + s.vat_rate else 1 end as f
+       from ks.orders o join ks.shops s on s.id = o.shop_id
+       where o.shop_id = $1 and not o.is_test and o.source_name = any($2::text[])
      ),
      s as (
-       select to_char((created_at at time zone $3)::date, 'YYYY-MM-DD') as day, count(*) as orders, sum(sales) as net
-       from valid group by 1
+       select to_char((created_at at time zone $3)::date, 'YYYY-MM-DD') as day, count(*) as orders, sum(sales * f) as net
+       from base where not giftcard_only group by 1
      ),
      r as (
-       select to_char((rf.created_at at time zone $3)::date, 'YYYY-MM-DD') as day, sum(rf.returns_ex_vat) as ret
-       from ks.refunds rf join valid v using (order_id)
-       where rf.shop_id = $1 group by 1
+       select to_char((rf.created_at at time zone $3)::date, 'YYYY-MM-DD') as day,
+              sum(rf.returns_ex_vat * b.f + rf.giftcard_amount) as ret
+       from ks.refunds rf join base b using (order_id)
+       where rf.shop_id = $1 and not rf.pending group by 1
      )
      select coalesce(s.day, r.day) as day, coalesce(s.orders, 0) as orders, coalesce(s.net, 0) - coalesce(r.ret, 0) as net
      from s full join r on s.day = r.day
@@ -37,6 +43,9 @@ export async function ourDaily(db: Db, shop: Shop, from: string, to: string): Pr
   );
   return new Map(rows.map((r) => [r.day, { orders: Number(r.orders), net: Math.round(Number(r.net) * 100) / 100 }]));
 }
+
+/** Afvigelse under 5 øre pr. dag skyldes afrunding ved udledt moms. */
+export const RECON_TOLERANCE = 0.05;
 
 type Cell = string | number | null;
 
@@ -89,7 +98,7 @@ export async function reconcile(db: Db, shop: Shop, c: ShopifyCreds | null, days
     const day = new Date(t).toISOString().slice(0, 10);
     const o = ours.get(day) ?? { orders: 0, net: 0 };
     const s = theirs ? (theirs.get(day) ?? { orders: 0, net: 0 }) : null;
-    if (s && (s.orders !== o.orders || Math.abs(s.net - o.net) >= 0.01)) diffs.push(day);
+    if (s && (s.orders !== o.orders || Math.abs(s.net - o.net) > RECON_TOLERANCE)) diffs.push(day);
     await db.query(
       `insert into ks.recon_daily (shop_id, day, ks_orders, ks_net_ex_vat, shop_orders, shop_net_ex_vat, checked_at, note)
        values ($1,$2,$3,$4,$5,$6, now(), $7)

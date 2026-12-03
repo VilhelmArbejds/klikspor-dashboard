@@ -36,8 +36,8 @@ interface TouchRow {
 }
 
 /**
- * Alle gyldige ordrer i perioden (ikke annulleret, rigtig salgskanal) med rejse og fordeling pr. model.
- * Beløbet er nettosalg ekskl. moms og fragt efter alle refusioner.
+ * Alle gyldige ordrer i perioden (ikke annulleret, ikke kun gavekort, rigtig salgskanal) med rejse og fordeling pr. model.
+ * Beløbet er nettosalg ekskl. moms og fragt efter gennemførte refusioner.
  */
 export async function orderReports(
   db: Db,
@@ -50,10 +50,10 @@ export async function orderReports(
   const orders = await db.query<OrderRow>(
     `select o.order_id, o.order_name, o.created_at, o.is_test, o.shopify_journey,
             o.gross_ex_vat - o.discounts_ex_vat - coalesce((select sum(returns_ex_vat) from ks.refunds r
-              where r.shop_id = o.shop_id and r.order_id = o.order_id), 0) as net
+              where r.shop_id = o.shop_id and r.order_id = o.order_id and not r.pending), 0) as net
      from ks.orders o
      where o.shop_id = $1 and o.created_at >= $2 and o.created_at < $3
-       and o.cancelled_at is null and o.source_name = any($4::text[]) and ($5 or not o.is_test)
+       and o.cancelled_at is null and not o.giftcard_only and o.source_name = any($4::text[]) and ($5 or not o.is_test)
      order by o.created_at desc, o.order_id desc`,
     [shop.id, from.toISOString(), to.toISOString(), shop.order_sources, includeTest],
   );
