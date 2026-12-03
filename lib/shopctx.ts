@@ -27,3 +27,14 @@ export async function logRun<T>(db: Db, shop: Shop, kind: string, fn: () => Prom
 export async function listShopIds(db: Db): Promise<string[]> {
   return (await db.query<{ id: string }>("select id from ks.shops order by id")).map((r) => r.id);
 }
+
+export type ShopRow = Shop & { name: string; is_demo?: boolean; derive_vat?: boolean };
+
+/** Alle shops i én forespørgsel, plus den valgte (id fra URL, ellers KS_SHOP_ID, ellers første rigtige shop). */
+export async function pickShop(db: Db, id?: string): Promise<{ shop: ShopRow; shops: ShopRow[] }> {
+  const shops = await db.query<ShopRow>("select * from ks.shops order by is_demo, name");
+  if (!shops.length) throw new Error("Ingen shops i databasen. Kør migrationerne.");
+  const want = id ?? process.env.KS_SHOP_ID;
+  const shop = shops.find((s) => s.id === want) ?? shops.find((s) => !s.is_demo) ?? shops[0];
+  return { shop, shops };
+}

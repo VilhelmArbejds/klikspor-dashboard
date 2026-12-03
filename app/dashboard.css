@@ -208,3 +208,10 @@
   .dash .card{padding:18px}
   .dash .modelbar{top:0;position:static}
 }
+
+/* Indlæsning: tynd bjælke øverst + let nedtonet indhold, mens ny periode eller shop hentes */
+.dash .busy{position:fixed;top:0;left:0;right:0;height:3px;z-index:20;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:ksbusy 1s linear infinite}
+.dash[aria-busy="true"] main{opacity:.55;transition:opacity .15s}
+@keyframes ksbusy{from{background-position:-40% 0}to{background-position:140% 0}}
+.dash .skel{background:linear-gradient(90deg,var(--surface-2),var(--line-2),var(--surface-2));background-size:200% 100%;animation:ksskel 1.2s ease-in-out infinite;border-radius:var(--r)}
+@keyframes ksskel{from{background-position:100% 0}to{background-position:-100% 0}}

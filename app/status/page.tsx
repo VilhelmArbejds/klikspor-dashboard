@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { currentShop, listShopIds } from "@/lib/shopctx";
+import { pickShop } from "@/lib/shopctx";
 import { orderReports, channelTotals } from "@/lib/report";
 import { MODELS, MODEL_IDS } from "@/lib/attribution";
 import { classify, CHANNELS, RULES_VERSION } from "@/lib/channels";
@@ -18,8 +18,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
   const includeTest = sp.test === "1";
   const days = Math.min(365, Math.max(1, Number(sp.dage ?? 30) || 30));
   const d = db();
-  const ids = await listShopIds(d);
-  const shop = await currentShop(d, sp.shop && ids.includes(sp.shop) ? sp.shop : undefined);
+  const { shop } = await pickShop(d, sp.shop);
   const tz = shop.timezone;
   const dt = new Intl.DateTimeFormat("da-DK", { timeZone: tz, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const to = new Date(Date.now() + 60_000);
@@ -139,7 +138,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
               <tr><th>Ordre</th><th>Tid</th><th className="r">Netto ekskl. moms</th><th>Kobling</th><th>Rejse</th><th className="r">Dage</th><th>Sidste klik</th><th>Første klik</th><th>Shopify siger</th></tr>
             </thead>
             <tbody>
-              {reports.map((r) => {
+              {reports.slice(0, 50).map((r) => {
                 const sj = r.shopify_journey as { first?: { source?: string; source_type?: string } | null; last?: { source?: string; source_type?: string } | null } | null;
                 const s = (v?: { source?: string; source_type?: string } | null) => (v ? [v.source, v.source_type].filter(Boolean).join(" / ") : "");
                 return (

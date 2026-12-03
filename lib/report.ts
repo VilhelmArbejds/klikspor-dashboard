@@ -25,6 +25,11 @@ interface OrderRow {
   is_test: boolean;
   shopify_journey: unknown;
 }
+interface LinkRow {
+  order_id: string;
+  visitor_id: string;
+  method: string;
+}
 interface TouchRow {
   visitor_id: string;
   occurred_at: Date | string;
@@ -47,36 +52,40 @@ export async function orderReports(
   opts: { includeTest?: boolean } = {},
 ): Promise<OrderReport[]> {
   const includeTest = !!opts.includeTest;
-  const orders = await db.query<OrderRow>(
-    `select o.order_id, o.order_name, o.created_at, o.is_test, o.shopify_journey,
-            o.gross_ex_vat - o.discounts_ex_vat - coalesce((
-              -- Returnerede varer (også ventende) + penge refunderet uden varer. Positive udligninger ignoreres.
-              select sum(r.returns_ex_vat + greatest(0, -r.adjustments_amount)
-                         / case when o.vat_derived then 1 + s.vat_rate else 1 end)
-              from ks.refunds r join ks.shops s on s.id = r.shop_id
-              where r.shop_id = o.shop_id and r.order_id = o.order_id), 0) as net
-     from ks.orders o
-     where o.shop_id = $1 and o.created_at >= $2 and o.created_at < $3
-       and o.cancelled_at is null and not o.giftcard_only and o.source_name = any($4::text[]) and ($5 or not o.is_test)
-     order by o.created_at desc, o.order_id desc`,
-    [shop.id, from.toISOString(), to.toISOString(), shop.order_sources, includeTest],
+  // Én rundtur til databasen: ordrer, koblinger og de besøgendes kilder i samme forespørgsel.
+  const earliest = new Date(from.getTime() - shop.lookback_days * 86_400_000);
+  const [res] = await db.query<{ orders: OrderRow[] | string; links: LinkRow[] | string; touches: TouchRow[] | string }>(
+    `with o as (
+       select o.order_id, o.order_name, o.created_at, o.is_test, o.shopify_journey,
+              (o.gross_ex_vat - o.discounts_ex_vat - coalesce((
+                -- Returnerede varer (også ventende) + penge refunderet uden varer. Positive udligninger ignoreres.
+                select sum(r.returns_ex_vat + greatest(0, -r.adjustments_amount)
+                           / case when o.vat_derived then 1 + s.vat_rate else 1 end)
+                from ks.refunds r join ks.shops s on s.id = r.shop_id
+                where r.shop_id = o.shop_id and r.order_id = o.order_id), 0))::float8 as net
+       from ks.orders o
+       where o.shop_id = $1 and o.created_at >= $2 and o.created_at < $3
+         and o.cancelled_at is null and not o.giftcard_only and o.source_name = any($4::text[]) and ($5 or not o.is_test)
+     ),
+     l as (
+       select l.order_id, l.visitor_id, l.method from ks.order_links l join o using (order_id) where l.shop_id = $1
+     ),
+     t as (
+       select t.visitor_id, t.occurred_at, t.utm_source, t.utm_medium, t.click_id_types, t.aff_params, t.referrer_host
+       from ks.touchpoints t
+       where t.shop_id = $1 and t.visitor_id in (select visitor_id from l)
+         and t.occurred_at >= $6 and t.occurred_at < $3 and ($5 or not t.is_test)
+     )
+     select (select coalesce(json_agg(o order by o.created_at desc, o.order_id desc), '[]'::json) from o) as orders,
+            (select coalesce(json_agg(l), '[]'::json) from l) as links,
+            (select coalesce(json_agg(t), '[]'::json) from t) as touches`,
+    [shop.id, from.toISOString(), to.toISOString(), shop.order_sources, includeTest, earliest.toISOString()],
   );
+  const parse = <T,>(v: T[] | string): T[] => (typeof v === "string" ? JSON.parse(v) : v);
+  const orders = parse(res.orders);
   if (!orders.length) return [];
-  const ids = orders.map((o) => o.order_id);
-  const links = await db.query<{ order_id: string; visitor_id: string; method: string }>(
-    `select order_id, visitor_id, method from ks.order_links where shop_id = $1 and order_id = any($2::text[])`,
-    [shop.id, ids],
-  );
-  const vids = [...new Set(links.map((l) => l.visitor_id))];
-  const earliest = new Date(Math.min(...orders.map((o) => new Date(o.created_at).getTime())) - shop.lookback_days * 86_400_000);
-  const touches = vids.length
-    ? await db.query<TouchRow>(
-        `select visitor_id, occurred_at, utm_source, utm_medium, click_id_types, aff_params, referrer_host
-         from ks.touchpoints
-         where shop_id = $1 and visitor_id = any($2::text[]) and occurred_at >= $3 and occurred_at < $4 and ($5 or not is_test)`,
-        [shop.id, vids, earliest.toISOString(), to.toISOString(), includeTest],
-      )
-    : [];
+  const links = parse(res.links);
+  const touches = parse(res.touches);
   const byVisitor = new Map<string, JourneyTouch[]>();
   for (const t of touches) {
     const channel: Channel | null = classify(

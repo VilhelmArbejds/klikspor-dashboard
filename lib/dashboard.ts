@@ -23,17 +23,20 @@ export interface DashChannel {
   color: string;
 }
 
+/**
+ * Kompakt ordre til klienten. Fordelingen pr. model regnes i browseren ud fra rejsen
+ * (samme funktion som på serveren), så kun rejsen sendes.
+ */
 export interface DashOrder {
   id: string;
   name: string;
-  at: string; // ISO
+  at: number; // ms
   day: string; // YYYY-MM-DD i shoppens tidszone
   net: number;
   test: boolean;
   methods: string[];
-  journey: { c: string; at: string }[];
+  j: [string, number][]; // [kanal, tid i ms], allerede inden for vinduet og uden gentagelser i træk
   days: number | null;
-  credits: Record<ModelId, [string, number][]>;
 }
 
 export interface DashData {
@@ -68,6 +71,7 @@ export async function dashboardData(
   shop: Shop & { name: string; is_demo?: boolean; derive_vat?: boolean },
   days: number,
   includeTest: boolean,
+  allShops?: { id: string; name: string; is_demo?: boolean }[],
 ): Promise<DashData> {
   const tz = shop.timezone;
   const today = dayIn(new Date(), tz);
@@ -106,26 +110,22 @@ export async function dashboardData(
        from ks.touchpoints where shop_id = $1 and occurred_at >= $2 and ($3 or not is_test)`,
       [shop.id, from.toISOString(), includeTest],
     ),
-    listShops(db),
+    allShops ? Promise.resolve(allShops.map((s) => ({ id: s.id, name: s.name, is_demo: !!s.is_demo }))) : listShops(db),
   ]);
 
   const used = new Set<string>(["unknown", "direct"]);
   const orders: DashOrder[] = reports.map((r) => {
     for (const t of r.journey) used.add(t.channel.id);
-    for (const m of MODEL_IDS) for (const c of r.credits[m]) used.add(c.channel.id);
     return {
       id: r.order_id,
       name: r.order_name,
-      at: r.created_at.toISOString(),
+      at: r.created_at.getTime(),
       day: dayIn(r.created_at, tz),
       net: r.net_ex_vat,
       test: r.is_test,
       methods: r.link_methods,
-      journey: r.journey.map((t) => ({ c: t.channel.id, at: t.at.toISOString() })),
+      j: r.journey.map((t) => [t.channel.id, t.at.getTime()] as [string, number]),
       days: r.days,
-      credits: Object.fromEntries(
-        MODEL_IDS.map((m) => [m, r.credits[m].map((c) => [c.channel.id, Math.round(c.weight * 1e6) / 1e6] as [string, number])]),
-      ) as Record<ModelId, [string, number][]>,
     };
   });
 

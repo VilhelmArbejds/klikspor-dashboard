@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import type { DashData, DashOrder } from "@/lib/dashboard";
-import type { ModelId } from "@/lib/attribution";
+import { attribute, type ModelId } from "@/lib/attribution";
+import { CHANNELS } from "@/lib/channels";
 
 /* ---------- Formatering ---------- */
 const nf0 = new Intl.NumberFormat("da-DK", { maximumFractionDigits: 0 });
@@ -50,12 +53,16 @@ const Logo = () => (
   </svg>
 );
 
-/** Rejse uden gentagelser af samme kanal i træk (til visning). */
-const seqOf = (o: DashOrder) => {
-  const s: string[] = [];
-  for (const t of o.journey) if (s.at(-1) !== t.c) s.push(t.c);
-  return o.methods.length ? s : ["unknown"];
-};
+/** Rejse til visning (gentagelser i træk er allerede slået sammen på serveren). */
+const seqOf = (o: DashOrder) => (o.methods.length ? o.j.map((t) => t[0]) : ["unknown"]);
+
+/** Fordeling for én ordre under én model; samme funktion som serveren og testene bruger. */
+const creditsOf = (o: DashOrder, m: ModelId): [string, number][] =>
+  attribute(
+    o.j.map(([c, at]) => ({ channel: CHANNELS[c as keyof typeof CHANNELS] ?? CHANNELS.referral, at: new Date(at) })),
+    m,
+    o.methods.length > 0,
+  ).map((c) => [c.channel.id, c.weight]);
 
 export default function DashboardView({ data }: { data: DashData }) {
   const { channels: CH, orders: ALL, period } = data;
@@ -63,6 +70,9 @@ export default function DashboardView({ data }: { data: DashData }) {
   const [sel, setSel] = useState<string | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [tip, setTip] = useState<{ i: number; x: number } | null>(null);
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const go = (href: string) => startTransition(() => router.push(href, { scroll: false }));
 
   useEffect(() => {
     try {
@@ -84,10 +94,16 @@ export default function DashboardView({ data }: { data: DashData }) {
   const A = useMemo(() => {
     const total = { orders: ALL.length, net: ALL.reduce((s, o) => s + o.net, 0) };
     const linked = ALL.filter((o) => o.methods.length > 0).length;
+    const cred = (m: ModelId) => ALL.map((o) => creditsOf(o, m));
+    const curCred = cred(model);
+    const credBy: Partial<Record<ModelId, [string, number][][]>> = { [model]: curCred };
+    const get = (m: ModelId) => (credBy[m] ??= cred(m));
     const by = (m: ModelId) => {
       const acc: Record<string, { orders: number; net: number }> = {};
-      for (const o of ALL)
-        for (const [c, w] of o.credits[m]) {
+      const cr = get(m);
+      for (let k = 0; k < ALL.length; k++)
+        for (const [c, w] of cr[k]) {
+          const o = ALL[k];
           const a = (acc[c] ??= { orders: 0, net: 0 });
           a.orders += w;
           a.net += w * o.net;
@@ -106,16 +122,17 @@ export default function DashboardView({ data }: { data: DashData }) {
     }
     const idx = new Map(period.dates.map((d, i) => [d, i]));
     const daily = period.dates.map((date) => ({ date, net: 0, orders: 0, linked: 0, ch: {} as Record<string, number> }));
-    for (const o of ALL) {
+    ALL.forEach((o, k) => {
       const i = idx.get(o.day);
-      if (i === undefined) continue;
+      if (i === undefined) return;
       const d = daily[i];
       d.net += o.net;
       d.orders++;
       if (o.methods.length) d.linked++;
-      for (const [c, w] of o.credits[model]) d.ch[c] = (d.ch[c] ?? 0) + w * o.net;
-    }
-    return { total, linked, cur, last, first, role, daily };
+      for (const [c, w] of curCred[k]) d.ch[c] = (d.ch[c] ?? 0) + w * o.net;
+    });
+    const credOf = new Map(ALL.map((o, k) => [o.id, curCred[k]]));
+    return { total, linked, cur, last, first, role, daily, credOf };
   }, [ALL, model, period.dates]);
 
   const ref = model === "last" ? A.first : A.last;
@@ -225,7 +242,8 @@ export default function DashboardView({ data }: { data: DashData }) {
   const initials = data.shop.name.replace(/^Demo:\s*/, "").split(/\s+/).map((w) => w[0]).join("").slice(0, 3).toUpperCase();
 
   return (
-    <div className="dash">
+    <div className="dash" aria-busy={pending}>
+      {pending && <div className="busy" aria-hidden="true" />}
       <header className="top">
         <div className="wrap">
           <a className="brand" href={q({})}><Logo />Klikspor</a>
@@ -242,9 +260,7 @@ export default function DashboardView({ data }: { data: DashData }) {
             <span className="sr-only" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>Vælg shop</span>
             <select
               value={data.shop.id}
-              onChange={(e) => {
-                window.location.href = "?" + new URLSearchParams({ shop: e.target.value, dage: String(period.days) }).toString();
-              }}
+              onChange={(e) => go("?" + new URLSearchParams({ shop: e.target.value, dage: String(period.days) }).toString())}
             >
               {data.shops.map((s) => (
                 <option key={s.id} value={s.id}>{s.name}</option>
@@ -267,7 +283,7 @@ export default function DashboardView({ data }: { data: DashData }) {
           </div>
           <div className="seg" role="group" aria-label="Periode">
             {[7, 30, 90].map((d) => (
-              <a key={d} href={q({ dage: String(d) })} aria-current={d === period.days ? "true" : undefined}>{d} dage</a>
+              <Link key={d} href={q({ dage: String(d) })} scroll={false} prefetch aria-current={d === period.days ? "true" : undefined}>{d} dage</Link>
             ))}
           </div>
         </div>
@@ -603,11 +619,11 @@ export default function DashboardView({ data }: { data: DashData }) {
               <tbody>
                 {shown.map((o) => {
                   const seq = seqOf(o);
-                  const credit = [...o.credits[model]].sort((a, b) => b[1] - a[1]).map(([c, w]) => nm(c) + (w < 0.999 ? " " + pct(w) : "")).join(", ");
+                  const credit = [...(A.credOf.get(o.id) ?? [])].sort((a, b) => b[1] - a[1]).map(([c, w]) => nm(c) + (w < 0.999 ? " " + pct(w) : "")).join(", ");
                   return (
                     <tr key={o.id}>
                       <td><b>{o.name}</b> {o.test && <span className="pill warn">test</span>}</td>
-                      <td className="muted">{dfO.format(new Date(o.at))}</td>
+                      <td className="muted">{dfO.format(o.at)}</td>
                       <td className="r">{kr(o.net)}</td>
                       <td>
                         <span className="mini" aria-hidden="true">
