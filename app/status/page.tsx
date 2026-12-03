@@ -164,7 +164,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
       <section className="card">
         <h2>Afstemning pr. dag</h2>
         <p className="sub" style={{ marginBottom: 12 }}>
-          Klikspor mod Shopifys salgsrapport for onlinebutikken: ordrer og nettosalg, returneringer på refusionsdagen, ventende refusioner først når de er gennemført.
+          Klikspor mod Shopifys salgsrapport for onlinebutikken: ordrer og nettosalg, returneringer på refusionsdagen og testordrer, som Shopify selv tæller dem.
           {shop.derive_vat && <> <span className="pill warn">Shopify beregner ingen moms</span> Beløbene her er derfor på Shopifys grundlag (inkl. moms). Resten af siden er ekskl. moms, udregnet med {nf0.format(Number(shop.vat_rate) * 100)} %.</>}
           {reconNote && <> <span className="pill warn">Shopify-tal kunne ikke hentes</span> <span className="muted">{reconNote}</span></>}
         </p>

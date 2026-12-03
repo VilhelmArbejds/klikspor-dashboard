@@ -10,7 +10,8 @@ export interface DayTotals {
 /**
  * Klikspors tal pr. dag, opgjort på samme grundlag som Shopifys salgsrapport for onlinebutikken:
  * salg (brutto − rabat, ekskl. fragt) på ordredagen, returneringer på refusionsdagen.
- * - Testordrer og andre salgskanaler (fx POS i butikken) er udeladt.
+ * - Shopifys egne testordrer og andre salgskanaler (fx POS i butikken) er udeladt.
+ *   Ordrer tagget klikspor-test tæller med her, fordi Shopifys rapport også tæller dem.
  * - Ordrer med kun gavekort tæller ikke som ordre, men refusion af gavekort tæller som returnering (som i Shopify).
  * - Returneringer = returnerede varer + gavekort − ordrejusteringer (penge uden varer, udligning af ventende refusioner),
  *   præcis som Shopify bogfører dem, også mens refusionen venter.
@@ -24,7 +25,7 @@ export async function ourDaily(db: Db, shop: Shop, from: string, to: string): Pr
               (o.gross_ex_vat - o.discounts_ex_vat) as sales,
               case when o.vat_derived then 1 + s.vat_rate else 1 end as f
        from ks.orders o join ks.shops s on s.id = o.shop_id
-       where o.shop_id = $1 and not o.is_test and o.source_name = any($2::text[])
+       where o.shop_id = $1 and not o.platform_test and o.source_name = any($2::text[])
      ),
      s as (
        select to_char((created_at at time zone $3)::date, 'YYYY-MM-DD') as day, count(*) as orders, sum(sales * f) as net

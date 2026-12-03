@@ -70,7 +70,8 @@ export const ORDER_FIELDS = `
   displayFinancialStatus currencyCode taxesIncluded tags discountCodes
   customAttributes { key value }
   totalPriceSet { ${M} }
-  lineItems(first: 250) { nodes { isGiftCard originalTotalSet { ${M} } totalDiscountSet { ${M} } taxLines { priceSet { ${M} } } } }
+  lineItems(first: 250) { nodes { isGiftCard originalTotalSet { ${M} } totalDiscountSet { ${M} }
+    discountAllocations { allocatedAmountSet { ${M} } } taxLines { priceSet { ${M} } } } }
   shippingLines(first: 10) { nodes { discountedPriceSet { ${M} } taxLines { priceSet { ${M} } } } }
   refunds { legacyResourceId createdAt totalRefundedSet { ${M} } transactions(first: 10) { nodes { status } }
     orderAdjustments(first: 20) { nodes { amountSet { ${M} } taxAmountSet { ${M} } } }
@@ -108,7 +109,15 @@ export interface OrderNode {
   discountCodes: string[];
   customAttributes: { key: string; value: string | null }[];
   totalPriceSet: Money;
-  lineItems: { nodes: { isGiftCard: boolean; originalTotalSet: Money; totalDiscountSet: Money; taxLines: { priceSet: Money }[] }[] };
+  lineItems: {
+    nodes: {
+      isGiftCard: boolean;
+      originalTotalSet: Money;
+      totalDiscountSet: Money;
+      discountAllocations?: { allocatedAmountSet: Money }[];
+      taxLines: { priceSet: Money }[];
+    }[];
+  };
   shippingLines: { nodes: { discountedPriceSet: Money; taxLines: { priceSet: Money }[] }[] };
   refunds: {
     legacyResourceId: string;
@@ -142,6 +151,7 @@ export interface MappedOrder {
   shopify_journey: Record<string, unknown> | null;
   giftcard_only: boolean;
   vat_derived: boolean;
+  platform_test: boolean;
   refunds: {
     refund_id: string;
     created_at: string;
@@ -186,7 +196,10 @@ export function mapOrder(o: OrderNode, vatRate: number, deriveVat = false): Mapp
   let disc = 0;
   for (const li of goods) {
     const orig = num(li.originalTotalSet);
-    const d = num(li.totalDiscountSet);
+    // Rabatkoder på hele ordren ligger kun i discountAllocations; totalDiscountSet dækker kun rabat på selve linjen.
+    const d = li.discountAllocations
+      ? li.discountAllocations.reduce((a, x) => a + num(x.allocatedAmountSet), 0)
+      : num(li.totalDiscountSet);
     const tax = sumTax(li.taxLines);
     if (derived) {
       gross += orig / (1 + vatRate);
@@ -255,6 +268,7 @@ export function mapOrder(o: OrderNode, vatRate: number, deriveVat = false): Mapp
       : null,
     giftcard_only: goods.length === 0,
     vat_derived: derived,
+    platform_test: o.test,
     refunds,
   };
 }
@@ -263,8 +277,8 @@ export async function upsertOrder(db: Db, shop: Shop, m: MappedOrder): Promise<v
   await db.query(
     `insert into ks.orders (shop_id, order_id, order_name, created_at, source_name, is_test, cancelled_at, financial_status,
        currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat, discount_codes, tags,
-       ks_vid, shopify_journey, updated_at, giftcard_only, vat_derived, synced_at)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21, now())
+       ks_vid, shopify_journey, updated_at, giftcard_only, vat_derived, platform_test, synced_at)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22, now())
      on conflict (shop_id, order_id) do update set
        order_name = excluded.order_name, created_at = excluded.created_at, source_name = excluded.source_name,
        is_test = excluded.is_test, cancelled_at = excluded.cancelled_at, financial_status = excluded.financial_status,
@@ -272,12 +286,13 @@ export async function upsertOrder(db: Db, shop: Shop, m: MappedOrder): Promise<v
        discounts_ex_vat = excluded.discounts_ex_vat, shipping_ex_vat = excluded.shipping_ex_vat,
        total_incl_vat = excluded.total_incl_vat, discount_codes = excluded.discount_codes, tags = excluded.tags,
        ks_vid = excluded.ks_vid, shopify_journey = excluded.shopify_journey, updated_at = excluded.updated_at,
-       giftcard_only = excluded.giftcard_only, vat_derived = excluded.vat_derived, synced_at = now()`,
+       giftcard_only = excluded.giftcard_only, vat_derived = excluded.vat_derived,
+       platform_test = excluded.platform_test, synced_at = now()`,
     [
       shop.id, m.order_id, m.order_name, m.created_at, m.source_name, m.is_test, m.cancelled_at, m.financial_status,
       m.currency, m.taxes_included, m.gross_ex_vat, m.discounts_ex_vat, m.shipping_ex_vat, m.total_incl_vat,
       m.discount_codes, m.tags, m.ks_vid, m.shopify_journey ? JSON.stringify(m.shopify_journey) : null, m.updated_at,
-      m.giftcard_only, m.vat_derived,
+      m.giftcard_only, m.vat_derived, m.platform_test,
     ],
   );
   for (const rf of m.refunds) {

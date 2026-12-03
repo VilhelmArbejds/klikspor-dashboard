@@ -129,6 +129,33 @@ describe("fund fra osterreich.dk (3. dec.)", () => {
   });
 });
 
+describe("testkøb #1013 (3. dec.)", () => {
+  const m = (a: number) => ({ shopMoney: { amount: String(a) } });
+  const line = (orig: number) => ({ isGiftCard: false, originalTotalSet: m(orig), totalDiscountSet: m(0), discountAllocations: [{ allocatedAmountSet: m(orig) }], taxLines: [] });
+  const order1013 = (tags: string[]) =>
+    sampleOrder({
+      legacyResourceId: "14098814206334", name: "#1013", createdAt: "2026-12-03T13:41:12Z", customAttributes: [{ key: "_ks_vid", value: "visitor_abc123" }],
+      discountCodes: ["TESTKØBKODE"], tags, refunds: [], shippingLines: { nodes: [{ discountedPriceSet: m(0), taxLines: [] }] },
+      lineItems: { nodes: [line(315), line(225), line(171)] }, totalPriceSet: m(0),
+    });
+
+  it("rabatkode på hele ordren (discountAllocations) trækkes fra", () => {
+    const o = mapOrder(order1013([]), 0.25, true);
+    expect(o.gross_ex_vat).toBe(568.8);
+    expect(o.discounts_ex_vat).toBe(568.8);
+    expect(o.platform_test).toBe(false);
+  });
+
+  it("tagget testordre tæller i afstemningen (som Shopify), men ikke i kanaltal", async () => {
+    const db = await testDb();
+    const shop = (await shopByKey(db, KEY))!;
+    await upsertOrder(db, shop, mapOrder(order1013(["klikspor-test"]), 0.25, true));
+    expect((await ourDaily(db, shop, "2026-12-01", "2026-12-31")).get("2026-12-03")).toEqual({ orders: 1, net: 0 });
+    expect(await orderReports(db, shop, new Date("2026-12-01T00:00:00Z"), new Date("2026-12-31T00:00:00Z"))).toEqual([]);
+    expect((await orderReports(db, shop, new Date("2026-12-01T00:00:00Z"), new Date("2026-12-31T00:00:00Z"), { includeTest: true })).length).toBe(1);
+  });
+});
+
 describe("hele kæden: besøg → ordre → afstemning og attribution", () => {
   it("afstemning pr. dag og kanaler summer til shoppens tal", async () => {
     const db = await testDb();
