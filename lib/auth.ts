@@ -111,7 +111,8 @@ export async function consumeLoginToken(db: Db, t: string, password: string): Pr
   );
   if (!row) throw new Error("Linket er udløbet eller allerede brugt. Bed om et nyt.");
   const [u] = await db.query<User>(
-    `update ks.users set password_hash = $2 where id = $1 and not disabled returning id, email, name, role, disabled`,
+    // At sætte adgangskoden logger også ind, så det tæller som et login.
+    `update ks.users set password_hash = $2, last_login_at = now() where id = $1 and not disabled returning id, email, name, role, disabled`,
     [row.user_id, await hashPassword(password)],
   );
   if (!u) throw new Error("Brugeren er deaktiveret.");

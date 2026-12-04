@@ -1,4 +1,8 @@
+import "../dashboard.css";
+import "../admin/admin.css";
 import { db } from "@/lib/db";
+import { checkShop } from "@/lib/health";
+import { logoutAction } from "../login/actions";
 import { pickShop } from "@/lib/shopctx";
 import { requireAdmin } from "@/lib/session";
 import { orderReports, channelTotals } from "@/lib/report";
@@ -7,6 +11,7 @@ import { classify, CHANNELS, RULES_VERSION } from "@/lib/channels";
 import { RECON_TOLERANCE } from "@/lib/recon";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Klikspor · Teknisk status" };
 
 const nf0 = new Intl.NumberFormat("da-DK", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("da-DK", { maximumFractionDigits: 1 });
@@ -16,18 +21,18 @@ const pct = (a: number, b: number) => (b ? nf0.format((a / b) * 100) + " %" : "�
 
 export default async function Status({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  await requireAdmin("/status");
+  const me = await requireAdmin("/status");
   const includeTest = sp.test === "1";
   const days = Math.min(365, Math.max(1, Number(sp.dage ?? 30) || 30));
   const d = db();
   const { shop } = await pickShop(d, sp.shop);
-  if (!shop) return <main><h1>Ingen shops</h1></main>;
+  if (!shop) return <div className="dash"><main className="wrap"><h1>Ingen shops</h1></main></div>;
   const tz = shop.timezone;
   const dt = new Intl.DateTimeFormat("da-DK", { timeZone: tz, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const to = new Date(Date.now() + 60_000);
   const from = new Date(to.getTime() - days * 86_400_000);
 
-  const [reports, recon, touches, runs, touchCount] = await Promise.all([
+  const [reports, recon, touches, runs, touchCount, health] = await Promise.all([
     orderReports(d, shop, from, to, { includeTest }),
     d.query<{ day: string; ks_orders: number; ks_net_ex_vat: string; shop_orders: number | null; shop_net_ex_vat: string | null; note: string | null; checked_at: Date }>(
       `select to_char(day, 'YYYY-MM-DD') as day, ks_orders, ks_net_ex_vat, shop_orders, shop_net_ex_vat, note, checked_at
@@ -48,10 +53,12 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
        from ks.touchpoints where shop_id = $1 and occurred_at >= $2 and ($3 or not is_test)`,
       [shop.id, from.toISOString(), includeTest],
     ),
+    checkShop(d, shop).catch(() => []),
   ]);
 
   const total = reports.reduce((s, r) => s + r.net_ex_vat, 0);
   const linked = reports.filter((r) => r.linked).length;
+  const withShopify = reports.filter((r) => !r.linked && r.shopify.length > 0).length;
   const viaPixel = reports.filter((r) => r.link_methods.includes("pixel")).length;
   const viaCart = reports.filter((r) => r.link_methods.includes("cart_attribute")).length;
   const reconChecked = recon.filter((r) => r.shop_orders !== null);
@@ -63,17 +70,40 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
   const q = (o: Record<string, string>) => "?" + new URLSearchParams({ shop: shop.id, dage: String(days), ...(includeTest ? { test: "1" } : {}), ...o }).toString();
 
   return (
-    <main>
-      <div>
+    <div className="dash">
+      <header className="top">
+        <div className="wrap">
+          <a className="brand" href="/">Klikspor</a>
+          <nav className="main" aria-label="Hovedmenu">
+            <a href={"/?" + new URLSearchParams({ shop: shop.id })}>Dashboard</a>
+            <a href="/admin">Shops</a>
+            <a href="/status" aria-current="page">Teknisk status</a>
+          </nav>
+          <form action={logoutAction} className="userbox">
+            <span className="small muted">{me.name ?? me.email}</span>
+            <button type="submit" className="linkbtn">Log ud</button>
+          </form>
+        </div>
+      </header>
+    <main className="wrap status">
+      <div className="head-l">
         <span className="eyebrow">Trin 1 · indsamling og afstemning · regler {RULES_VERSION}</span>
         <h1>{shop.name}: status</h1>
         <p className="sub">
           Sidste {days} dage · {includeTest ? <>med testdata (<a href={q({ test: "0" })}>skjul</a>)</> : <>uden testdata (<a href={q({ test: "1" })}>vis</a>)</>} ·{" "}
-          {[7, 30, 90].map((n) => <a key={n} href={q({ dage: String(n) })} style={{ marginRight: 8 }}>{n} dage</a>)} · <a href={"/?" + new URLSearchParams({ shop: shop.id })}>Dashboard</a>
+          {[7, 30, 90].map((n) => <a key={n} href={q({ dage: String(n) })} style={{ marginRight: 8 }} aria-current={n === days ? "true" : undefined}>{n} dage</a>)}
         </p>
       </div>
 
-      <section className="grid">
+      {health.length > 0 ? (
+        <ul className="issues">
+          {health.map((h) => <li key={h.code} className={h.level === "fejl" ? "bad" : "warn"}><b>{h.level === "fejl" ? "Fejl" : "Advarsel"}:</b> {h.text}</li>)}
+        </ul>
+      ) : (
+        <p className="msg ok"><b>Alt kører.</b> Sync, afstemning, pixel og kobling er tjekket.</p>
+      )}
+
+      <section className="kpis">
         <div className="card kpi">
           <div className="lab">Onlineordrer</div>
           <div className="val">{nf0.format(reports.length)}</div>
@@ -82,12 +112,12 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
         <div className="card kpi">
           <div className="lab">Koblet til et besøg</div>
           <div className="val">{pct(linked, reports.length)}</div>
-          <div className="note">{linked} af {reports.length} · pixel {viaPixel} · kurv {viaCart}</div>
+          <div className="note">{linked} af {reports.length} · pixel {viaPixel} · kurv {viaCart}{withShopify ? ` · Shopifys bud på ${withShopify} mere` : ""}</div>
         </div>
         <div className="card kpi">
           <div className="lab">Besøg med samtykke</div>
           <div className="val">{nf0.format(Number(touchCount[0]?.sessions ?? 0))}</div>
-          <div className="note">{touchCount[0]?.visitors ?? 0} besøgende · {touchCount[0]?.n ?? 0} kilder registreret</div>
+          <div className="note">{touchCount[0]?.visitors ?? 0} besøgende · {touchCount[0]?.n ?? 0} {Number(touchCount[0]?.n) === 1 ? "kilde" : "kilder"} registreret</div>
         </div>
         <div className="card kpi">
           <div className="lab">Afstemning mod Shopify</div>
@@ -102,7 +132,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
 
       <section className="card">
         <h2>Kanaler pr. attributionsmodel</h2>
-        <p className="sub" style={{ marginBottom: 12 }}>Nettosalg ekskl. moms. Hver kolonne summer til {kr(total)} og {reports.length} ordrer.</p>
+        <p className="sub" style={{ marginBottom: 12 }}>Klikspors egne koblinger, uden Shopifys bud. Nettosalg ekskl. moms. Hver kolonne summer til {kr(total)} og {reports.length} ordrer.</p>
         <div className="tbox">
           <table>
             <thead>
@@ -134,27 +164,29 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
 
       <section className="card">
         <h2>Ordrer</h2>
-        <p className="sub" style={{ marginBottom: 12 }}>Hver ordre med rejsen inden for {shop.lookback_days} dage før købet. Shopifys egen kilde vises til sammenligning og indgår ikke i tallene.</p>
+        <p className="sub" style={{ marginBottom: 12 }}>Hver ordre med rejsen inden for {shop.lookback_days} dage før købet. "Shopifys bud" er Shopifys første og sidste besøg oversat med samme kanalregler (betaling og MitID springes over); det bruges kun i dashboardet for ordrer uden kobling.</p>
         <div className="tbox">
           <table>
             <thead>
-              <tr><th>Ordre</th><th>Tid</th><th className="r">Netto ekskl. moms</th><th>Kobling</th><th>Rejse</th><th className="r">Dage</th><th>Sidste klik</th><th>Første klik</th><th>Shopify siger</th></tr>
+              <tr><th>Ordre</th><th>Tid</th><th className="r">Netto ekskl. moms</th><th>Kobling</th><th>Rejse</th><th className="r">Dage</th><th>Sidste klik</th><th>Første klik</th><th>Shopifys bud</th></tr>
             </thead>
             <tbody>
               {reports.slice(0, 50).map((r) => {
                 const sj = r.shopify_journey as { first?: { source?: string; source_type?: string } | null; last?: { source?: string; source_type?: string } | null } | null;
-                const s = (v?: { source?: string; source_type?: string } | null) => (v ? [v.source, v.source_type].filter(Boolean).join(" / ") : "");
+                const s = (v?: { source?: string; source_type?: string } | null) => (v ? [v.source, v.source_type].filter(Boolean).join(" / ") : "–");
+                const raw = sj ? `Shopify rå: ${s(sj.first)} → ${s(sj.last)}` : "Ingen kilde fra Shopify";
+                const bud = r.shopify.map((t) => t.channel.name).join(" → ");
                 return (
                   <tr key={r.order_id}>
                     <td><b>{r.order_name}</b> {r.is_test && <span className="pill warn">test</span>}</td>
                     <td className="muted">{dt.format(r.created_at)}</td>
                     <td className="r">{kr(r.net_ex_vat)}</td>
                     <td>{r.linked ? <span className="pill ok">{r.link_methods.join(" + ")}</span> : <span className="pill bad">ingen</span>}</td>
-                    <td className="trail">{r.linked ? [...r.journey.map((t) => t.channel.name), "Køb"].join(" → ") : <span className="muted">Ukendt</span>}</td>
+                    <td>{r.linked ? [...r.journey.map((t) => t.channel.name), "Køb"].join(" → ") : <span className="muted">Ukendt</span>}</td>
                     <td className="r muted">{r.days ?? "–"}</td>
                     <td>{r.credits.last.map((c) => c.channel.name).join(", ")}</td>
                     <td>{r.credits.first.map((c) => c.channel.name).join(", ")}</td>
-                    <td className="muted">{sj ? `${s(sj.first) || "–"} → ${s(sj.last) || "–"}` : "–"}</td>
+                    <td className="muted" title={raw}>{bud || "–"}</td>
                   </tr>
                 );
               })}
@@ -244,5 +276,6 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
         </div>
       </section>
     </main>
+    </div>
   );
 }

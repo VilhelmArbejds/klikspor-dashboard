@@ -35,3 +35,7 @@
 .dash .issues li{padding:8px 12px;border-radius:10px;font-size:14px}
 .dash .issues li.bad{background:var(--bad-soft)}
 .dash .issues li.warn{background:var(--warn-soft)}
+.dash .status .card{margin-top:18px}
+.dash .status .kpis{margin-top:18px}
+.dash .status h2{margin:0 0 4px}
+.dash .status .head-l a[aria-current="true"]{font-weight:700}
