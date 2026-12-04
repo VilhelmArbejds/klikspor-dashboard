@@ -11,8 +11,9 @@ import { logoutAction } from "./login/actions";
 /* ---------- Formatering ---------- */
 const nf0 = new Intl.NumberFormat("da-DK", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("da-DK", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const kr = (v: number) => nf0.format(Math.round(v)) + " kr.";
-const pct = (v: number) => (Number.isFinite(v) ? nf0.format(Math.round(v * 100)) + " %" : "–");
+// Hårdt mellemrum, så "0 %" og "5.603 kr." aldrig deles over to linjer.
+const kr = (v: number) => nf0.format(Math.round(v)) + "\u00a0kr.";
+const pct = (v: number) => (Number.isFinite(v) ? nf0.format(Math.round(v * 100)) + "\u00a0%" : "–");
 const orders1 = (v: number) => (Math.abs(v - Math.round(v)) < 0.05 ? nf0.format(Math.round(v)) : nf1.format(v));
 
 /** Procentændringer vises først fra så mange ordrer i begge perioder; under det er de støj. */
@@ -677,7 +678,7 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
           <div className="stack">
             <section className="card" aria-labelledby="hist-h">
               <div className="card-h"><div><h2 id="hist-h">Tid fra første klik til køb</h2>
-                <span className="sub small">{median === null ? "Ingen koblede ordrer endnu." : `Halvdelen køber inden for ${median === 0 ? "samme dag" : median === 1 ? "1 dag" : median + " dage"} efter første klik.`}</span>
+                <span className="sub small">{median === null ? "Ingen koblede ordrer endnu." : median === 0 ? "Halvdelen køber samme dag som første klik." : `Halvdelen køber inden for ${median === 1 ? "1 dag" : median + " dage"} efter første klik.`}</span>
               </div></div>
               <div className="hist">
                 {hist.map((c, i) => (
