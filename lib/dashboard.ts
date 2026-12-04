@@ -11,7 +11,7 @@ export const CHANNEL_COLOR: Record<string, string> = {
   linkedin_ads: "#0a66c2", snapchat_ads: "#e0c600", x_ads: "#444b55", other_paid: "#9a6b3f",
   aff_partnerads: "#eda100", aff_adtraction: "#d98e00", aff_awin: "#f0b84a", aff_tradedoubler: "#c27c00", aff_heylink: "#ffb020", aff_other: "#b98a2e",
   pricerunner: "#e87ba4", prisjagt: "#d0628d", vivino: "#a8326e",
-  email: "#1baf7a", organic_search: "#008300", ai_search: "#5aa469", organic_social: "#7fb800",
+  email: "#1baf7a", organic_search: "#008300", google_free: "#4fae3c", ai_search: "#5aa469", organic_social: "#7fb800",
   other_campaign: "#8a8f6e", referral: "#7d8fa0", direct: "#5b6b66", unknown: "#a3ada9",
 };
 
@@ -37,10 +37,16 @@ export interface DashOrder {
   methods: string[];
   j: [string, number][]; // [kanal, tid i ms], allerede inden for vinduet og uden gentagelser i træk
   days: number | null;
+  /** Shopifys bud på rejsen; kun for ordrer uden kobling, og kun hvis Shopify kender en kilde. */
+  sj?: [string, number][];
 }
 
 export interface DashData {
-  shop: { id: string; name: string; domain: string; isDemo: boolean; timezone: string; vatDerived: boolean; vatRate: number };
+  shop: {
+    id: string; name: string; domain: string; isDemo: boolean; timezone: string; vatDerived: boolean; vatRate: number;
+    /** Første registrerede besøg fra pixelen (ms), eller null hvis pixelen aldrig har sendt noget. */
+    trackingSince: number | null;
+  };
   shops: { id: string; name: string; isDemo: boolean }[];
   period: { days: number; from: string; to: string; dates: string[] };
   includeTest: boolean;
@@ -87,7 +93,7 @@ export async function dashboardData(
   const from = new Date(Date.parse(fromDay + "T00:00:00Z") - offsetMin * 60_000);
   const prevFrom = new Date(from.getTime() - days * 86_400_000);
 
-  const [reports, prevRows, reconRows, consentRows, shops] = await Promise.all([
+  const [reports, prevRows, reconRows, consentRows, shops, sinceRows] = await Promise.all([
     orderReports(db, shop, from, toDate, { includeTest }),
     db.query<{ orders: string; net: string | null; linked: string }>(
       `select count(*) as orders,
@@ -111,11 +117,15 @@ export async function dashboardData(
       [shop.id, from.toISOString(), includeTest],
     ),
     allShops ? Promise.resolve(allShops.map((s) => ({ id: s.id, name: s.name, is_demo: !!s.is_demo }))) : listShops(db),
+    db.query<{ since: Date | string | null }>("select min(occurred_at) as since from ks.touchpoints where shop_id = $1", [shop.id]),
   ]);
+  const since = sinceRows[0]?.since ? new Date(sinceRows[0].since).getTime() : null;
 
   const used = new Set<string>(["unknown", "direct"]);
   const orders: DashOrder[] = reports.map((r) => {
     for (const t of r.journey) used.add(t.channel.id);
+    const fallback = !r.linked && r.shopify.length > 0;
+    if (fallback) for (const t of r.shopify) used.add(t.channel.id);
     return {
       id: r.order_id,
       name: r.order_name,
@@ -126,6 +136,7 @@ export async function dashboardData(
       methods: r.link_methods,
       j: r.journey.map((t) => [t.channel.id, t.at.getTime()] as [string, number]),
       days: r.days,
+      ...(fallback ? { sj: r.shopify.map((t) => [t.channel.id, t.at.getTime()] as [string, number]) } : {}),
     };
   });
 
@@ -155,6 +166,7 @@ export async function dashboardData(
       timezone: tz,
       vatDerived: !!shop.derive_vat,
       vatRate: Number(shop.vat_rate),
+      trackingSince: since,
     },
     shops: shops.map((s) => ({ id: s.id, name: s.name, isDemo: s.is_demo })),
     period: { days, from: fromDay, to: today, dates },

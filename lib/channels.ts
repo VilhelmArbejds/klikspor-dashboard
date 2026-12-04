@@ -3,7 +3,7 @@
  * så ændrede regler slår igennem bagud. Rækkefølgen er prioriteten:
  * affiliate-parametre → klik-id'er → UTM → henvisning → direkte.
  */
-export const RULES_VERSION = "2026-12-03";
+export const RULES_VERSION = "2026-12-04";
 
 export type ChannelGroup =
   | "annoncer"
@@ -25,6 +25,7 @@ export interface Channel {
 export interface TouchInput {
   utm_source?: string | null;
   utm_medium?: string | null;
+  utm_campaign?: string | null;
   click_id_types?: string[] | null;
   aff_params?: Record<string, string> | null;
   referrer_host?: string | null;
@@ -53,6 +54,7 @@ export const CHANNELS = {
   vivino: C("vivino", "Vivino", "prissammenligning", false),
   email: C("email", "Nyhedsbrev", "nyhedsbrev", false),
   organic_search: C("organic_search", "Organisk søgning", "organisk", false),
+  google_free: C("google_free", "Google Shopping, gratis", "organisk", false),
   ai_search: C("ai_search", "AI-søgning", "organisk", false),
   organic_social: C("organic_social", "Organisk social", "organisk", false),
   other_campaign: C("other_campaign", "Øvrige kampagner", "henvisning", false),
@@ -133,6 +135,7 @@ function paidBySource(src: string): ChannelId {
 export function classify(t: TouchInput, ownHosts: string[] = []): Channel | null {
   const src = lc(t.utm_source);
   const med = lc(t.utm_medium);
+  const camp = lc(t.utm_campaign);
   const clicks = new Set((t.click_id_types ?? []).map((c) => c.toLowerCase()));
   const aff = t.aff_params ?? {};
   const ref = lc(t.referrer_host);
@@ -154,6 +157,8 @@ export function classify(t: TouchInput, ownHosts: string[] = []): Channel | null
   // 3. UTM-parametre.
   if (src || med) {
     if (EMAIL_MEDIUM.test(med) || EMAIL_SOURCE.test(src)) return CHANNELS.email;
+    // Shopifys Google & YouTube-app sætter disse på gratis produktvisninger. Et betalt klik har også gclid og er fanget ovenfor.
+    if (med === "product_sync" && camp === "sag_organic") return CHANNELS.google_free;
     if (AFF_MEDIUM.test(med)) return CHANNELS.aff_other;
     if (/pricerunner/.test(src)) return CHANNELS.pricerunner;
     if (/prisjagt|prisjakt|pricespy/.test(src)) return CHANNELS.prisjagt;

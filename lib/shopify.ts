@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Db } from "./db";
 import { recordLink, type Shop } from "./collect";
 import { decrypt } from "./secrets";
+import { AFFILIATE_PARAMS, CLICK_ID_PARAMS } from "./channels";
 
 export const API_VERSION = "2026-10";
 
@@ -124,8 +125,8 @@ export const ORDER_FIELDS = `
 const JOURNEY_FIELDS = `
   customerJourneySummary {
     ready daysToConversion
-    firstVisit { occurredAt source sourceType referrerUrl utmParameters { source medium campaign } }
-    lastVisit { occurredAt source sourceType referrerUrl utmParameters { source medium campaign } }
+    firstVisit { occurredAt source sourceType referrerUrl landingPage utmParameters { source medium campaign } }
+    lastVisit { occurredAt source sourceType referrerUrl landingPage utmParameters { source medium campaign } }
   }
 `;
 
@@ -135,6 +136,7 @@ type Visit = {
   source?: string | null;
   sourceType?: string | null;
   referrerUrl?: string | null;
+  landingPage?: string | null;
   utmParameters?: { source?: string | null; medium?: string | null; campaign?: string | null } | null;
 } | null;
 
@@ -210,11 +212,27 @@ const num = (m?: Money | null) => Number(m?.shopMoney?.amount ?? 0) || 0;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const sumTax = (lines: { priceSet: Money }[]) => lines.reduce((s, t) => s + num(t.priceSet), 0);
 
+/**
+ * Første eller sidste besøg ifølge Shopify. Fra landingssiden gemmes kun, hvilke klik-id'er der var
+ * (aldrig værdien) og affiliate-netværkets parameter, så kanalen kan bestemmes med samme regler som pixelen.
+ */
 function visit(v: Visit) {
   if (!v) return null;
   let referrer_host: string | null = null;
   try {
     referrer_host = v.referrerUrl ? new URL(v.referrerUrl).hostname : null;
+  } catch {}
+  const click_ids: string[] = [];
+  const aff: Record<string, string> = {};
+  try {
+    if (v.landingPage) {
+      const q = new URL(v.landingPage, "https://x.invalid").searchParams;
+      for (const p of CLICK_ID_PARAMS) if (q.get(p)) click_ids.push(p);
+      for (const p of Object.keys(AFFILIATE_PARAMS)) {
+        const val = q.get(p);
+        if (val) aff[p] = val.slice(0, 64);
+      }
+    }
   } catch {}
   return {
     at: v.occurredAt ?? null,
@@ -222,6 +240,8 @@ function visit(v: Visit) {
     source_type: v.sourceType ?? null,
     referrer_host,
     utm: v.utmParameters ?? null,
+    ...(click_ids.length ? { click_ids } : {}),
+    ...(Object.keys(aff).length ? { aff } : {}),
   };
 }
 

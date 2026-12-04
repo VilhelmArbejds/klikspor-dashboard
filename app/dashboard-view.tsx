@@ -15,7 +15,11 @@ const kr = (v: number) => nf0.format(Math.round(v)) + " kr.";
 const pct = (v: number) => (Number.isFinite(v) ? nf0.format(Math.round(v * 100)) + " %" : "–");
 const orders1 = (v: number) => (Math.abs(v - Math.round(v)) < 0.05 ? nf0.format(Math.round(v)) : nf1.format(v));
 
-function Delta({ cur, prev, neutral }: { cur: number; prev: number; neutral?: boolean }) {
+/** Procentændringer vises først fra så mange ordrer i begge perioder; under det er de støj. */
+const MIN_COMPARE = 20;
+
+function Delta({ cur, prev, neutral, few }: { cur: number; prev: number; neutral?: boolean; few?: string }) {
+  if (few) return <span className="delta flat" title={few}>for få ordrer</span>;
   if (!prev) return null;
   const d = cur / prev - 1;
   const cls = neutral || Math.abs(d) < 0.005 ? "flat" : d > 0 ? "up" : "down";
@@ -54,16 +58,38 @@ const Logo = () => (
   </svg>
 );
 
+/**
+ * Hvor kilden kommer fra: "ks" = koblet til Klikspors egne besøg, "sh" = Shopifys bud (kun når det er slået til
+ * og ordren ikke kunne kobles), null = Ukendt.
+ */
+type Src = "ks" | "sh" | null;
+const srcOf = (o: DashOrder, fill: boolean): Src => (o.methods.length ? "ks" : fill && o.sj?.length ? "sh" : null);
+const trailOf = (o: DashOrder, fill: boolean) => {
+  const s = srcOf(o, fill);
+  return s === "ks" ? o.j : s === "sh" ? o.sj! : [];
+};
+
 /** Rejse til visning (gentagelser i træk er allerede slået sammen på serveren). */
-const seqOf = (o: DashOrder) => (o.methods.length ? o.j.map((t) => t[0]) : ["unknown"]);
+const seqOf = (o: DashOrder, fill: boolean) => (srcOf(o, fill) ? trailOf(o, fill).map((t) => t[0]) : ["unknown"]);
+
+/** Dage fra første kilde til køb. */
+const daysOf = (o: DashOrder, fill: boolean) => {
+  const s = srcOf(o, fill);
+  if (s === "ks") return o.days;
+  if (s === "sh") return Math.max(0, Math.floor((o.at - o.sj![0][1]) / 86_400_000));
+  return null;
+};
 
 /** Fordeling for én ordre under én model; samme funktion som serveren og testene bruger. */
-const creditsOf = (o: DashOrder, m: ModelId): [string, number][] =>
+const creditsOf = (o: DashOrder, m: ModelId, fill: boolean): [string, number][] =>
   attribute(
-    o.j.map(([c, at]) => ({ channel: CHANNELS[c as keyof typeof CHANNELS] ?? CHANNELS.referral, at: new Date(at) })),
+    trailOf(o, fill).map(([c, at]) => ({ channel: CHANNELS[c as keyof typeof CHANNELS] ?? CHANNELS.referral, at: new Date(at) })),
     m,
-    o.methods.length > 0,
+    srcOf(o, fill) !== null,
   ).map((c) => [c.channel.id, c.weight]);
+
+/** Shopifys bud vises skraveret, så det ikke forveksles med Klikspors egne koblinger. */
+const SH_FILL = "repeating-linear-gradient(135deg, #7FE0C8 0 3px, #3E8C7A 3px 6px)";
 
 export interface DashUser {
   name: string;
@@ -74,6 +100,7 @@ export interface DashUser {
 export default function DashboardView({ data, user }: { data: DashData; user: DashUser }) {
   const { channels: CH, orders: ALL, period } = data;
   const [model, setModel] = useState<ModelId>("last_non_direct");
+  const [fill, setFill] = useState(true);
   const [sel, setSel] = useState<string | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [tip, setTip] = useState<{ i: number; x: number } | null>(null);
@@ -85,8 +112,15 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
     try {
       const m = localStorage.getItem("klikspor-model") as ModelId | null;
       if (m && data.models.some((x) => x.id === m)) setModel(m);
+      if (localStorage.getItem("klikspor-shopify") === "0") setFill(false);
     } catch {}
   }, [data.models]);
+  const pickFill = (v: boolean) => {
+    setFill(v);
+    try {
+      localStorage.setItem("klikspor-shopify", v ? "1" : "0");
+    } catch {}
+  };
   const pickModel = (m: ModelId) => {
     setModel(m);
     try {
@@ -101,7 +135,8 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
   const A = useMemo(() => {
     const total = { orders: ALL.length, net: ALL.reduce((s, o) => s + o.net, 0) };
     const linked = ALL.filter((o) => o.methods.length > 0).length;
-    const cred = (m: ModelId) => ALL.map((o) => creditsOf(o, m));
+    const shopify = ALL.filter((o) => srcOf(o, fill) === "sh").length;
+    const cred = (m: ModelId) => ALL.map((o) => creditsOf(o, m, fill));
     const curCred = cred(model);
     const credBy: Partial<Record<ModelId, [string, number][][]>> = { [model]: curCred };
     const get = (m: ModelId) => (credBy[m] ??= cred(m));
@@ -118,11 +153,17 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
       return acc;
     };
     const cur = by(model);
+    // Hvor meget af hver kanals omsætning der bygger på Shopifys bud.
+    const curSh: Record<string, number> = {};
+    ALL.forEach((o, k) => {
+      if (srcOf(o, fill) !== "sh") return;
+      for (const [c, w] of curCred[k]) curSh[c] = (curSh[c] ?? 0) + w * o.net;
+    });
     const last = by("last");
     const first = by("first");
     const role: Record<string, { start: number; close: number }> = {};
     for (const o of ALL) {
-      const s = seqOf(o);
+      const s = seqOf(o, fill);
       if (s.length < 2) continue;
       (role[s[0]] ??= { start: 0, close: 0 }).start++;
       (role[s.at(-1)!] ??= { start: 0, close: 0 }).close++;
@@ -139,8 +180,8 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
       for (const [c, w] of curCred[k]) d.ch[c] = (d.ch[c] ?? 0) + w * o.net;
     });
     const credOf = new Map(ALL.map((o, k) => [o.id, curCred[k]]));
-    return { total, linked, cur, last, first, role, daily, credOf };
-  }, [ALL, model, period.dates]);
+    return { total, linked, shopify, cur, curSh, last, first, role, daily, credOf };
+  }, [ALL, model, period.dates, fill]);
 
   const ref = model === "last" ? A.first : A.last;
   const rows = useMemo(
@@ -150,10 +191,25 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
       ),
     [A, model],
   );
-  const filtered = useMemo(() => (sel ? ALL.filter((o) => seqOf(o).includes(sel)) : ALL), [ALL, sel]);
-  const multi = filtered.filter((o) => seqOf(o).length > 1).length;
+  const filtered = useMemo(() => (sel ? ALL.filter((o) => seqOf(o, fill).includes(sel)) : ALL), [ALL, sel, fill]);
+  const multi = filtered.filter((o) => seqOf(o, fill).length > 1).length;
   const linkedOrders = ALL.filter((o) => o.methods.length > 0);
-  const unknown = A.total.orders - A.linked;
+  const unknown = A.total.orders - A.linked - A.shopify;
+  const hasShopify = ALL.some((o) => !o.methods.length && o.sj?.length);
+
+  /* ---------- Pixel og sammenligning ---------- */
+  const since = data.shop.trackingSince;
+  const periodStart = Date.parse(period.from + "T00:00:00Z");
+  const prevStart = periodStart - period.days * 86_400_000;
+  const sinceDay = since ? new Date(since).toLocaleDateString("sv-SE", { timeZone: data.shop.timezone }) : null;
+  const afterPx = since ? ALL.filter((o) => o.at >= since) : [];
+  const pxLinked = afterPx.filter((o) => o.methods.length > 0).length;
+  const fewOrders =
+    Math.min(A.total.orders, data.prev.orders) < MIN_COMPARE
+      ? `Ændringer i procent vises fra ${MIN_COMPARE} ordrer i både denne og forrige periode (nu ${A.total.orders} og ${data.prev.orders}).`
+      : undefined;
+  const fewLinked =
+    fewOrders ?? (!since || since > prevStart ? "Pixelen har ikke kørt i hele forrige periode, så der er intet at sammenligne med." : undefined);
   const unknownNet = A.cur.unknown?.net ?? 0;
   const modelInfo = data.models.find((m) => m.id === model)!;
   const enoughForInsights = linkedOrders.length >= 20;
@@ -178,31 +234,34 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
   const dfL = new Intl.DateTimeFormat("da-DK", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
   const dfO = new Intl.DateTimeFormat("da-DK", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: data.shop.timezone });
   const tickEvery = Math.ceil(n / (W < 560 ? 4 : 7));
+  const pxIdx = sinceDay ? period.dates.indexOf(sinceDay) : -1;
 
   /* ---------- Tid til køb ---------- */
   const B: [string, number, number][] = [["Samme dag", 0, 0], ["1 dag", 1, 1], ["2–3 dage", 2, 3], ["4–7 dage", 4, 7], ["8–14 dage", 8, 14], ["15+ dage", 15, 999]];
-  const withDays = filtered.filter((o) => o.days !== null);
-  const hist = B.map((b) => withDays.filter((o) => o.days! >= b[1] && o.days! <= b[2]).length);
+  const dayList = filtered.map((o) => daysOf(o, fill)).filter((d): d is number => d !== null);
+  const withDays = dayList;
+  const hist = B.map((b) => dayList.filter((d) => d >= b[1] && d <= b[2]).length);
   const hmax = Math.max(1, ...hist);
-  const sortedDays = withDays.map((o) => o.days!).sort((a, b) => a - b);
+  const sortedDays = [...dayList].sort((a, b) => a - b);
   const median = sortedDays.length ? sortedDays[Math.floor(sortedDays.length / 2)] : null;
 
   /* ---------- Rejser ---------- */
   const paths = useMemo(() => {
     const map = new Map<string, { seq: string[]; n: number; days: number; withDays: number }>();
     for (const o of filtered) {
-      const seq = seqOf(o);
+      const seq = seqOf(o, fill);
       const k = seq.join(">");
       const e = map.get(k) ?? { seq, n: 0, days: 0, withDays: 0 };
       e.n++;
-      if (o.days !== null) {
-        e.days += o.days;
+      const d = daysOf(o, fill);
+      if (d !== null) {
+        e.days += d;
         e.withDays++;
       }
       map.set(k, e);
     }
     return [...map.values()].sort((a, b) => b.n - a.n).slice(0, 7);
-  }, [filtered]);
+  }, [filtered, fill]);
 
   /* ---------- Indsigter (kun med nok data) ---------- */
   const insights = useMemo(() => {
@@ -230,10 +289,12 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
     out.push({
       ic: "?",
       b: `${pct(unknown / Math.max(1, A.total.orders))} af ordrerne har ingen kendt kilde.`,
-      p: "Typisk kunder, der har afvist cookies, eller som har købt på en anden enhed. De tælles med som Ukendt, så totalen altid passer med shoppen.",
+      p: "Typisk kunder, der har afvist cookies, eller som har købt på en anden enhed. De tælles med som Ukendt, så totalen altid passer med shoppen."
+        + (A.shopify ? ` Yderligere ${pct(A.shopify / Math.max(1, A.total.orders))} bygger på Shopifys bud på kilden.` : ""),
     });
     return out;
   }, [A, enoughForInsights, unknown]);
+  const dfD = new Intl.DateTimeFormat("da-DK", { day: "numeric", month: "short", timeZone: data.shop.timezone });
 
   const shown = filtered.slice(0, 25);
   const shownSum = shown.reduce((s, o) => s + o.net, 0);
@@ -306,11 +367,26 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
             <span className="eyebrow">Afstemning mod shoppens ordrer</span>
             <p className="hero-q" id="hero-q">
               Shoppen fik <strong>{nf0.format(A.total.orders)} ordrer</strong> for {kr(A.total.net)}{" "}
-              {A.total.orders ? <>Klikspor kender kilden til <em>{pct(A.linked / A.total.orders)}</em>.</> : null}
+              {A.total.orders ? (
+                <>
+                  Klikspor kender kilden til <em>{pct(A.linked / A.total.orders)}</em>
+                  {A.shopify ? (
+                    A.linked ? <>, og Shopify har et bud på yderligere <em className="sh">{pct(A.shopify / A.total.orders)}</em></>
+                      : <>. Shopify har et bud på <em className="sh">{pct(A.shopify / A.total.orders)}</em></>
+                  ) : null}.
+                </>
+              ) : null}
             </p>
             <p>
-              Hver ordre tælles præcis én gang, så summen altid er shoppens egne tal. Ordrer, vi ikke kan koble til et besøg, står som
-              Ukendt i stedet for at forsvinde. Beløb er ekskl. moms og fragt
+              Hver ordre tælles præcis én gang, så summen altid er shoppens egne tal.{" "}
+              {fill && hasShopify
+                ? "Ordrer, vi ikke kan koble til et besøg, får Shopifys bud på kilden, hvis Shopify har et, og står ellers som Ukendt."
+                : "Ordrer, vi ikke kan koble til et besøg, står som Ukendt i stedet for at forsvinde."}{" "}
+              {since && since > periodStart && sinceDay
+                ? `Pixelen har kørt siden ${dfD.format(since)}, så ordrer før det kan Klikspor ikke selv koble. `
+                : ""}
+              {!since ? "Pixelen har ikke sendt data endnu. " : ""}
+              Beløb er ekskl. moms og fragt
               {data.shop.vatDerived ? ` (momsen er trukket ud med ${nf0.format(data.shop.vatRate * 100)} %, fordi shoppen ikke beregner moms i Shopify)` : ""}.
             </p>
           </div>
@@ -326,9 +402,10 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
                     <div className="rv num">{nf0.format(A.total.orders)}</div>
                   </div>
                   <div className="rrow">
-                    <div className="rl"><b>Klikspor</b>Koblet til et besøg + Ukendt</div>
-                    <div className="rtrack" role="img" aria-label={`${A.linked} koblet, ${unknown} ukendt`}>
+                    <div className="rl"><b>Klikspor</b>{A.shopify ? "Koblet + Shopifys bud + Ukendt" : "Koblet til et besøg + Ukendt"}</div>
+                    <div className="rtrack" role="img" aria-label={`${A.linked} koblet, ${A.shopify} med Shopifys bud, ${unknown} ukendt`}>
                       {bar(A.linked, "#7FE0C8")}
+                      {bar(A.shopify, SH_FILL)}
                       {bar(unknown, "#5E6B66")}
                     </div>
                     <div className="rv num">{nf0.format(A.total.orders)}</div>
@@ -342,6 +419,7 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
                     <span className={"chk " + reconLabel.cls}><i />{reconLabel.t}</span>
                     <span style={{ fontSize: 12, color: "var(--hero-muted)" }}>
                       <i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: "#7FE0C8", marginRight: 6 }} />koblet {nf0.format(A.linked)}
+                      {A.shopify ? <><i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: SH_FILL, margin: "0 6px 0 14px" }} />Shopifys bud {nf0.format(A.shopify)}</> : null}
                       <i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: "#5E6B66", margin: "0 6px 0 14px" }} />ukendt {nf0.format(unknown)}
                     </span>
                   </div>
@@ -354,20 +432,20 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
         {/* Nøgletal */}
         <section className="kpis" aria-label="Nøgletal">
           <div className="card kpi">
-            <div className="lab"><span>Omsætning ekskl. moms</span><Delta cur={A.total.net} prev={data.prev.net} /></div>
+            <div className="lab"><span>Omsætning ekskl. moms</span><Delta cur={A.total.net} prev={data.prev.net} few={fewOrders} /></div>
             <div className="val num">{kr(A.total.net)}</div>
             <div className="note">Netto efter rabat og returneringer, uden fragt</div>
             <Spark vals={A.daily.map((d) => d.net)} />
           </div>
           <div className="card kpi">
-            <div className="lab"><span>Ordrer</span><Delta cur={A.total.orders} prev={data.prev.orders} /></div>
+            <div className="lab"><span>Ordrer</span><Delta cur={A.total.orders} prev={data.prev.orders} few={fewOrders} /></div>
             <div className="val num">{nf0.format(A.total.orders)}</div>
             <div className="note">Alle onlineordrer, hver talt én gang</div>
             <Spark vals={A.daily.map((d) => d.orders)} />
           </div>
           <div className="card kpi">
             <div className="lab"><span>Gns. ordreværdi</span>
-              <Delta cur={A.total.orders ? A.total.net / A.total.orders : 0} prev={data.prev.orders ? data.prev.net / data.prev.orders : 0} />
+              <Delta cur={A.total.orders ? A.total.net / A.total.orders : 0} prev={data.prev.orders ? data.prev.net / data.prev.orders : 0} few={fewOrders} />
             </div>
             <div className="val num">{A.total.orders ? kr(A.total.net / A.total.orders) : "–"}</div>
             <div className="note">Ekskl. moms og fragt</div>
@@ -375,11 +453,21 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
           </div>
           <div className="card kpi">
             <div className="lab"><span>Kendt kilde</span>
-              <Delta cur={A.total.orders ? A.linked / A.total.orders : 0} prev={data.prev.orders ? data.prev.linked / data.prev.orders : 0} />
+              {afterPx.length > 0 && (
+                <Delta cur={A.total.orders ? A.linked / A.total.orders : 0} prev={data.prev.orders ? data.prev.linked / data.prev.orders : 0} few={fewLinked} />
+              )}
             </div>
-            <div className="val num">{A.total.orders ? pct(A.linked / A.total.orders) : "–"}</div>
-            <div className="note">Ordrer koblet til et besøg med samtykke</div>
-            <Spark vals={A.daily.map((d) => (d.orders ? d.linked / d.orders : 0))} />
+            <div className="val num">{afterPx.length ? pct(pxLinked / afterPx.length) : "–"}</div>
+            <div className="note">
+              {!since
+                ? "Pixelen har ikke sendt data endnu"
+                : since > periodStart
+                  ? afterPx.length
+                    ? `Af ${nf0.format(afterPx.length)} ordrer siden pixelen gik live ${dfD.format(since)}`
+                    : `Ingen ordrer siden pixelen gik live ${dfD.format(since)}`
+                  : "Ordrer koblet til et besøg med samtykke"}
+            </div>
+            <Spark vals={A.daily.filter((d) => !sinceDay || d.date >= sinceDay).map((d) => (d.orders ? d.linked / d.orders : 0))} />
           </div>
         </section>
 
@@ -391,6 +479,17 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
               <button key={mm.id} type="button" aria-pressed={mm.id === model} onClick={() => pickModel(mm.id)}>{mm.name}</button>
             ))}
           </div>
+          {hasShopify && (
+            <div className="fillrow">
+              <span title="Shopify gemmer første og sidste besøg på ordren. Det er et grovere bud end Klikspors egne besøg, men bedre end ingenting.">
+                Ordrer uden kobling
+              </span>
+              <div className="seg sm" role="group" aria-label="Ordrer uden kobling">
+                <button type="button" aria-pressed={fill} onClick={() => pickFill(true)}>Brug Shopifys bud</button>
+                <button type="button" aria-pressed={!fill} onClick={() => pickFill(false)}>Vis som Ukendt</button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Graf */}
@@ -423,6 +522,12 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
                   </g>
                 );
               })}
+              {pxIdx > 0 && (
+                <g className="pxmark">
+                  <line x1={m.l + step * pxIdx} x2={m.l + step * pxIdx} y1={m.t} y2={m.t + ih} />
+                  <text x={m.l + step * pxIdx + 6} y={m.t + 10}>Pixel live</text>
+                </g>
+              )}
               {tip && <rect x={m.l + step * tip.i} y={m.t} width={step} height={ih} fill="var(--ink)" opacity=".06" />}
               {A.daily.map((d, i) => {
                 let acc = 0;
@@ -489,6 +594,11 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
                         <button type="button" className="chbtn" aria-pressed={sel === c} onClick={() => setSel(sel === c ? null : c)}>
                           <span className="dot" style={{ background: col(c) }} />{nm(c)}
                           {CH[c]?.paid && <span className="pill" style={{ marginLeft: 4 }}>betalt</span>}
+                          {(A.curSh[c] ?? 0) > 0.5 && b.net > 0 && (
+                            <span className="pill sh" style={{ marginLeft: 4 }} title="Andel af kanalens omsætning, der bygger på Shopifys bud på kilden">
+                              {A.curSh[c] >= b.net - 0.5 ? "Shopifys bud" : pct(A.curSh[c] / b.net) + " Shopifys bud"}
+                            </span>
+                          )}
                         </button>
                       </td>
                       <td>
@@ -603,17 +713,20 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
             <span className="sub small">Klikspor registrerer kun besøg, hvor kunden har sagt ja til statistik og markedsføring.</span></div></div>
           <div className="meter" role="img" aria-label={`${A.linked} koblet, ${unknown} ukendt`}>
             <span style={{ width: (A.linked / Math.max(1, A.total.orders)) * 100 + "%", background: "var(--accent)" }} />
+            <span style={{ width: (A.shopify / Math.max(1, A.total.orders)) * 100 + "%", background: SH_FILL }} />
             <span style={{ width: (unknown / Math.max(1, A.total.orders)) * 100 + "%", background: col("unknown") }} />
           </div>
           <div className="keyrow" style={{ marginBottom: 14 }}>
             <span><i style={{ background: "var(--accent)" }} />Koblet: {nf0.format(A.linked)} ordrer</span>
+            {A.shopify > 0 && <span><i style={{ background: SH_FILL }} />Shopifys bud: {nf0.format(A.shopify)} ordrer</span>}
             <span><i style={{ background: col("unknown") }} />Ukendt: {nf0.format(unknown)} ordrer · {kr(unknownNet)}</span>
             <span>{nf0.format(data.consent.sessions)} besøg med samtykke i perioden</span>
           </div>
           <p className="sub small" style={{ margin: 0, maxWidth: "80ch" }}>
             En ordre bliver Ukendt, når vi ikke kan se et besøg før købet: kunden har afvist cookies, bruger en adblocker, har købt på en anden enhed,
             eller cookien er udløbet (Safari sletter den efter 7 dage, ved annonceklik efter 24 timer). Hvis kunden først siger ja på en senere side,
-            kender vi besøget, men ikke den oprindelige kilde. Vi gætter ikke på kilden; Ukendt bliver stående som Ukendt.
+            kender vi besøget, men ikke den oprindelige kilde. Vi gætter ikke selv på kilden. Har Shopify registreret en kilde på ordren, kan
+            den bruges i stedet (vælg ovenfor). Shopify ser kun første og sidste besøg, så den rejse er kortere og grovere end Klikspors egen.
           </p>
         </section>
 
@@ -630,11 +743,16 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
               </thead>
               <tbody>
                 {shown.map((o) => {
-                  const seq = seqOf(o);
+                  const seq = seqOf(o, fill);
+                  const src = srcOf(o, fill);
+                  const dd = daysOf(o, fill);
                   const credit = [...(A.credOf.get(o.id) ?? [])].sort((a, b) => b[1] - a[1]).map(([c, w]) => nm(c) + (w < 0.999 ? " " + pct(w) : "")).join(", ");
                   return (
                     <tr key={o.id}>
-                      <td><b>{o.name}</b> {o.test && <span className="pill warn">test</span>}</td>
+                      <td>
+                        <b>{o.name}</b> {o.test && <span className="pill warn">test</span>}
+                        {src === "sh" && <span className="pill sh" title="Ikke koblet til et besøg. Kilden er Shopifys bud (første og sidste besøg).">Shopifys bud</span>}
+                      </td>
                       <td className="muted">{dfO.format(o.at)}</td>
                       <td className="r">{kr(o.net)}</td>
                       <td>
@@ -644,7 +762,7 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
                         </span>
                         <span className="otext">{seq.map(nm).join(" → ")} → Køb</span>
                       </td>
-                      <td className="r muted">{o.days === null ? "–" : o.days === 0 ? "Samme dag" : o.days === 1 ? "1 dag" : o.days + " dage"}</td>
+                      <td className="r muted">{dd === null ? "–" : dd === 0 ? "Samme dag" : dd === 1 ? "1 dag" : dd + " dage"}</td>
                       <td style={{ fontSize: 13 }}>{credit}</td>
                     </tr>
                   );

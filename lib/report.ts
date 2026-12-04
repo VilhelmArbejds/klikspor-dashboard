@@ -1,6 +1,6 @@
 import type { Db } from "./db";
 import type { Shop } from "./collect";
-import { classify, CHANNELS, type Channel } from "./channels";
+import { classify, isExcludedReferrer, CHANNELS, type Channel } from "./channels";
 import { attribute, buildJourney, daysToPurchase, MODEL_IDS, type Credit, type JourneyTouch, type ModelId } from "./attribution";
 
 export interface OrderReport {
@@ -15,6 +15,46 @@ export interface OrderReport {
   days: number | null;
   credits: Record<ModelId, Credit[]>;
   shopify_journey: unknown;
+  /** Rejsen ifølge Shopify (første og sidste besøg). Bruges kun som reserve for ordrer uden kobling. */
+  shopify: JourneyTouch[];
+}
+
+interface ShopifyVisit {
+  at?: string | null;
+  referrer_host?: string | null;
+  utm?: { source?: string | null; medium?: string | null; campaign?: string | null } | null;
+  click_ids?: string[];
+  aff?: Record<string, string>;
+}
+
+/**
+ * Shopifys eget bud på kilden: første og sidste besøg fra customerJourneySummary, oversat med samme kanalregler.
+ * Et besøg, der kommer tilbage fra betaling eller MitID, er ikke en kilde og springes over.
+ * Shopify ser kun to besøg, så rejsen er kortere end Klikspors egen.
+ */
+export function shopifyJourney(raw: unknown, orderAt: Date, lookbackDays: number, ownHosts: string[] = []): JourneyTouch[] {
+  const sj = (typeof raw === "string" ? JSON.parse(raw) : raw) as { first?: ShopifyVisit | null; last?: ShopifyVisit | null } | null;
+  if (!sj) return [];
+  const touches: JourneyTouch[] = [];
+  for (const v of [sj.first, sj.last]) {
+    if (!v?.at) continue;
+    const ref = v.referrer_host ?? null;
+    // Betaling, 3-D Secure og login (ikke egne sider: et besøg fra egen side er et direkte besøg).
+    if (ref && isExcludedReferrer(ref)) continue;
+    const channel = classify(
+      {
+        utm_source: v.utm?.source,
+        utm_medium: v.utm?.medium,
+        utm_campaign: v.utm?.campaign,
+        click_id_types: v.click_ids ?? [],
+        aff_params: v.aff ?? {},
+        referrer_host: ref,
+      },
+      ownHosts,
+    );
+    touches.push({ channel: channel ?? CHANNELS.direct, at: new Date(v.at) });
+  }
+  return buildJourney(touches, orderAt, lookbackDays);
 }
 
 interface OrderRow {
@@ -35,6 +75,7 @@ interface TouchRow {
   occurred_at: Date | string;
   utm_source: string | null;
   utm_medium: string | null;
+  utm_campaign: string | null;
   click_id_types: string[];
   aff_params: Record<string, string> | string;
   referrer_host: string | null;
@@ -71,7 +112,7 @@ export async function orderReports(
        select l.order_id, l.visitor_id, l.method from ks.order_links l join o using (order_id) where l.shop_id = $1
      ),
      t as (
-       select t.visitor_id, t.occurred_at, t.utm_source, t.utm_medium, t.click_id_types, t.aff_params, t.referrer_host
+       select t.visitor_id, t.occurred_at, t.utm_source, t.utm_medium, t.utm_campaign, t.click_id_types, t.aff_params, t.referrer_host
        from ks.touchpoints t
        where t.shop_id = $1 and t.visitor_id in (select visitor_id from l)
          and t.occurred_at >= $6 and t.occurred_at < $3 and ($5 or not t.is_test)
@@ -92,6 +133,7 @@ export async function orderReports(
       {
         utm_source: t.utm_source,
         utm_medium: t.utm_medium,
+        utm_campaign: t.utm_campaign,
         click_id_types: t.click_id_types,
         aff_params: typeof t.aff_params === "string" ? JSON.parse(t.aff_params) : t.aff_params,
         referrer_host: t.referrer_host,
@@ -121,6 +163,7 @@ export async function orderReports(
       days: daysToPurchase(journey, at),
       credits,
       shopify_journey: o.shopify_journey,
+      shopify: shopifyJourney(o.shopify_journey, at, shop.lookback_days, shop.own_hosts),
     };
   });
 }

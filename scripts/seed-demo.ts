@@ -21,6 +21,19 @@ function rng(a: number) {
   };
 }
 const R = rng(20261203);
+/** Egen talrække til Shopifys bud, så de øvrige demodata er uændrede. */
+const R2 = rng(4242);
+/** Sådan ser Shopify-besøget ud for en ordre, Klikspor ikke kunne koble (kunden afviste cookies). */
+const SHOPIFY_VISIT: Record<string, Record<string, unknown>> = {
+  meta: { utm: { source: "facebook", medium: "paid_social", campaign: "vinter" }, click_ids: ["fbclid"] },
+  google: { utm: { source: "google", medium: "cpc", campaign: "shopping" }, click_ids: ["gclid"] },
+  org: { referrer_host: "www.google.com" },
+  price: { utm: { source: "pricerunner", medium: "cpc" }, referrer_host: "www.pricerunner.dk" },
+  mail: { utm: { source: "klaviyo", medium: "email", campaign: "nyhedsbrev" } },
+  aff: { utm: { source: "partner-ads", medium: "affiliate" }, aff: { pacid: "1012" } },
+  direct: {},
+};
+const pick2 = (w: Record<string, number>) => { let s = 0; for (const k in w) s += w[k]; let r = R2() * s; for (const k in w) { r -= w[k]; if (r <= 0) return k; } return Object.keys(w)[0]; };
 const gauss = () => { let u = 0, v = 0; while (!u) u = R(); while (!v) v = R(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
 const pick = (w: Record<string, number>) => { let s = 0; for (const k in w) s += w[k]; let r = R() * s; for (const k in w) { r -= w[k]; if (r <= 0) return k; } return Object.keys(w)[0]; };
 const hex = (n: number) => Array.from({ length: n }, () => Math.floor(R() * 16).toString(16)).join("");
@@ -93,7 +106,20 @@ try {
         currency: "DKK", taxes_included: true, gross_ex_vat: value, discounts_ex_vat: 0, shipping_ex_vat: 39.2,
         total_incl_vat: Math.round((value + 39.2) * 125) / 100,
       });
-      if (first === "unk") continue; // ukendt: intet besøg at koble til
+      if (first === "unk") {
+        // Ukendt for Klikspor. To ud af tre har alligevel en kilde i Shopify (første og sidste besøg).
+        if (R2() < 0.67) {
+          const f = pick2({ meta: 30, google: 22, org: 22, price: 8, aff: 8, mail: 5, direct: 5 });
+          const l = R2() < 0.6 ? f : pick2({ google: 30, mail: 25, direct: 30, org: 15 });
+          const fAt = at.getTime() - (R2() < 0.6 ? 0.2 : 1 + R2() * 6) * 86_400_000;
+          orders.at(-1)!.shopify_journey = {
+            ready: true,
+            first: { at: new Date(fAt).toISOString(), ...SHOPIFY_VISIT[f] },
+            last: { at: new Date(at.getTime() - 900_000).toISOString(), ...SHOPIFY_VISIT[l] },
+          };
+        }
+        continue; // intet besøg at koble til
+      }
       let r = R() * 100, len = 1;
       for (const [l, p] of LEN) { r -= p; if (r <= 0) { len = l; break; } }
       const chain = [first];
@@ -121,8 +147,8 @@ try {
   orders.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
   orders.forEach((o, i) => { o.order_name = "#" + (17_240 + i); });
   await insertJson(db, "ks.orders",
-    "shop_id, order_id, order_name, created_at, source_name, currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat",
-    "shop_id text, order_id text, order_name text, created_at timestamptz, source_name text, currency text, taxes_included boolean, gross_ex_vat numeric, discounts_ex_vat numeric, shipping_ex_vat numeric, total_incl_vat numeric",
+    "shop_id, order_id, order_name, created_at, source_name, currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat, shopify_journey",
+    "shop_id text, order_id text, order_name text, created_at timestamptz, source_name text, currency text, taxes_included boolean, gross_ex_vat numeric, discounts_ex_vat numeric, shipping_ex_vat numeric, total_incl_vat numeric, shopify_journey jsonb",
     orders);
   await insertJson(db, "ks.touchpoints",
     "shop_id, visitor_id, session_id, occurred_at, landing_host, landing_path, utm_source, utm_medium, utm_campaign, click_id_types, aff_params, referrer_host, new_session, consent",
