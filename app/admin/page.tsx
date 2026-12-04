@@ -11,6 +11,8 @@ import { syncShopAction, toggleUserAction } from "./actions";
 import { InviteForm, ResetLink } from "./users";
 import { requireAdmin } from "@/lib/session";
 import { logoutAction } from "../login/actions";
+import { checkShop, type Issue } from "@/lib/health";
+import { alertConfigured } from "@/lib/alert";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -52,6 +54,12 @@ export default async function Admin() {
                        order by x.id desc limit 1) r on true
     order by s.is_demo, s.name`);
 
+  const allShops = await db().query<import("@/lib/collect").Shop>("select * from ks.shops");
+  const health = new Map<string, Issue[]>(
+    await Promise.all(allShops.map(async (s) => [s.id, await checkShop(db(), s).catch((e) => [{ level: "advarsel", code: "tjek_fejl", text: "Sundhedstjek fejlede: " + (e as Error).message }] as Issue[])] as const)),
+  );
+  // Tåler, at migration 009 endnu ikke er kørt.
+  const [notif] = await db().query<{ at: Date | null }>("select max(notified_at) as at from ks.shop_health").catch(() => [{ at: null }]);
   const endpoint = appUrl();
   const envShop = process.env.SHOPIFY_SHOP ? normalizeShopDomain(process.env.SHOPIFY_SHOP) : null;
   const dt = new Intl.DateTimeFormat("da-DK", { timeZone: "Europe/Copenhagen", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -86,6 +94,15 @@ export default async function Admin() {
           </p>
         )}
 
+        <p className={"msg " + ([...health.values()].some((h) => h.length) ? "bad" : "ok")}>
+          {[...health.values()].some((h) => h.length)
+            ? <><b>Driftsproblemer:</b> se de markerede shops nedenfor.</>
+            : <><b>Alt kører.</b> Pixel, sync og afstemning er tjekket for alle shops.</>}{" "}
+          {alertConfigured()
+            ? <>Mail-alarm er slået til{notif?.at ? ` (sidste besked ${dt.format(new Date(notif.at))})` : ""}.</>
+            : <>Mail-alarm er slået fra: sæt <code>RESEND_API_KEY</code> og <code>ALERT_EMAIL</code> i Vercel.</>}
+        </p>
+
         <section className="cards">
           {rows.map((s) => {
             const creds = s.has_db_creds ? "gemt krypteret" : envShop && s.platform_domain === envShop ? "miljøvariabler" : null;
@@ -105,6 +122,13 @@ export default async function Admin() {
                     )}
                   </div>
                 </div>
+                {(health.get(s.id) ?? []).length > 0 && (
+                  <ul className="issues">
+                    {health.get(s.id)!.map((h) => (
+                      <li key={h.code} className={h.level === "fejl" ? "bad" : "warn"}><b>{h.level === "fejl" ? "Fejl" : "Advarsel"}:</b> {h.text}</li>
+                    ))}
+                  </ul>
+                )}
                 <dl className="facts">
                   <div><dt>Ordrer, 30 dage</dt><dd>{s.orders30}</dd></div>
                   <div><dt>Kendt kilde</dt><dd>{linkedPct === null ? "–" : linkedPct + " %"}</dd></div>

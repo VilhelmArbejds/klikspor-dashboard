@@ -4,6 +4,7 @@ import { pickShop } from "@/lib/shopctx";
 import { requireUser } from "@/lib/session";
 import { shopIdsFor } from "@/lib/auth";
 import { dashboardData } from "@/lib/dashboard";
+import { checkShop } from "@/lib/health";
 import DashboardView from "./dashboard-view";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +27,10 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   }
   const days = [7, 30, 90].includes(Number(sp.dage)) ? Number(sp.dage) : 30;
   const isAdmin = user.role === "admin";
-  const data = await dashboardData(d, shop, days, isAdmin && sp.test === "1", shops);
-  return <DashboardView data={data} user={{ name: user.name ?? user.email, email: user.email, admin: isAdmin }} />;
+  const [data, health] = await Promise.all([
+    dashboardData(d, shop, days, isAdmin && sp.test === "1", shops),
+    // Kun administratorer ser driftsproblemer; en fejl i tjekket må ikke vælte dashboardet.
+    isAdmin ? checkShop(d, shop).catch(() => []) : Promise.resolve([]),
+  ]);
+  return <DashboardView data={data} user={{ name: user.name ?? user.email, email: user.email, admin: isAdmin }} health={health} />;
 }

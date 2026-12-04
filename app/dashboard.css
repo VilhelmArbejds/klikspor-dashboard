@@ -226,3 +226,9 @@
 .dash .seg.sm button{min-height:30px;padding:0 12px;font-size:13px}
 .dash .pxmark line{stroke:var(--ink-2);stroke-dasharray:3 4;stroke-width:1}
 .dash .pxmark text{fill:var(--ink-2);font-size:11px;font-weight:600}
+/* Driftsproblemer (kun administratorer) */
+.dash .health{margin:18px 0 0;padding:12px 16px;border-radius:12px;border:1px solid var(--line);font-size:14px}
+.dash .health.bad{background:var(--bad-soft);border-color:transparent}
+.dash .health.warn{background:var(--warn-soft);border-color:transparent}
+.dash .health ul{margin:6px 0;padding-left:18px}
+.dash .health a{font-weight:600}

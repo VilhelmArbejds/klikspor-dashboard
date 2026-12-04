@@ -7,6 +7,7 @@ import type { DashData, DashOrder } from "@/lib/dashboard";
 import { attribute, type ModelId } from "@/lib/attribution";
 import { CHANNELS } from "@/lib/channels";
 import { logoutAction } from "./login/actions";
+import type { Issue } from "@/lib/health";
 
 /* ---------- Formatering ---------- */
 const nf0 = new Intl.NumberFormat("da-DK", { maximumFractionDigits: 0 });
@@ -98,7 +99,7 @@ export interface DashUser {
   admin: boolean;
 }
 
-export default function DashboardView({ data, user }: { data: DashData; user: DashUser }) {
+export default function DashboardView({ data, user, health = [] }: { data: DashData; user: DashUser; health?: Issue[] }) {
   const { channels: CH, orders: ALL, period } = data;
   const [model, setModel] = useState<ModelId>("last_non_direct");
   const [fill, setFill] = useState(true);
@@ -345,6 +346,13 @@ export default function DashboardView({ data, user }: { data: DashData; user: Da
       </header>
 
       <main className="wrap" id="overblik">
+        {user.admin && health.length > 0 && (
+          <div className={"health " + (health.some((h) => h.level === "fejl") ? "bad" : "warn")} role="status">
+            <b>Driftsproblem på {data.shop.name}</b> <span className="muted small">(kun synligt for administratorer)</span>
+            <ul>{health.map((h) => <li key={h.code}>{h.text}</li>)}</ul>
+            <a href="/admin">Se Shops</a>
+          </div>
+        )}
         <div className="head">
           <div className="head-l">
             <span className="eyebrow">Sidste {period.days} dage · {dfS.format(new Date(period.from))} – {dfS.format(new Date(period.to))}</span>
