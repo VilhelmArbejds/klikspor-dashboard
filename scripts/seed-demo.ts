@@ -23,6 +23,7 @@ function rng(a: number) {
 const R = rng(20261203);
 /** Egen talrække til Shopifys bud, så de øvrige demodata er uændrede. */
 const R2 = rng(4242);
+const R3 = rng(777);
 /** Sådan ser Shopify-besøget ud for en ordre, Klikspor ikke kunne koble (kunden afviste cookies). */
 const SHOPIFY_VISIT: Record<string, Record<string, unknown>> = {
   meta: { utm: { source: "facebook", medium: "paid_social", campaign: "vinter" }, click_ids: ["fbclid"] },
@@ -97,7 +98,8 @@ try {
     const lam = 30 * DOW[day.getUTCDay()] * (1 + 0.0019 * i);
     const n = Math.max(4, Math.round(lam + gauss() * Math.sqrt(lam) * 0.8));
     for (let k = 0; k < n; k++) {
-      const at = new Date(Math.min(Date.now() - 60_000, day.getTime() + (8 + R() * 14) * 3_600_000));
+      const at = new Date(day.getTime() + (8 + R() * 14) * 3_600_000);
+      if (at.getTime() > Date.now() - 60_000) continue; // i dag kun ordrer, der allerede er sket
       const value = Math.max(59, Math.round(Math.exp(Math.log(372) + 0.48 * gauss())));
       const first = pick(FIRST);
       const id = String(oid++);
@@ -126,8 +128,10 @@ try {
       while (chain.length < len) { let c = pick(NEXT); if (c === chain.at(-1)) c = pick(NEXT); chain.push(c); }
       const vid = hex(32);
       let back = R() < 0.7 ? 0 : -Math.log(R()) * 0.8;
+      // Tid fra sidste besøg til køb: typisk 5-25 min (egen talrække, så resten af demoen er uændret).
+      const session = Math.min(90, 2 + -Math.log(R3()) * 14) * 60_000;
       const times: number[] = [];
-      for (let t = chain.length - 1; t >= 0; t--) { times.unshift(at.getTime() - back * 86_400_000 - (t === chain.length - 1 ? 600_000 : 0)); back += -Math.log(R()) * 2.2 + (R() < 0.5 ? 0 : 1); }
+      for (let t = chain.length - 1; t >= 0; t--) { times.unshift(at.getTime() - back * 86_400_000 - (t === chain.length - 1 ? session : 0)); back += -Math.log(R()) * 2.2 + (R() < 0.5 ? 0 : 1); }
       chain.forEach((c, j) => {
         const l = LANDING[c]();
         touches.push({

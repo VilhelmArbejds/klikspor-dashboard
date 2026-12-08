@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { DashData, DashOrder } from "@/lib/dashboard";
@@ -8,6 +8,7 @@ import { attribute, type ModelId } from "@/lib/attribution";
 import { CHANNELS } from "@/lib/channels";
 import { logoutAction } from "./login/actions";
 import type { Issue } from "@/lib/health";
+import type { OrderTimeline } from "@/lib/journey";
 
 /* ---------- Formatering ---------- */
 const nf0 = new Intl.NumberFormat("da-DK", { maximumFractionDigits: 0 });
@@ -74,13 +75,28 @@ const trailOf = (o: DashOrder, fill: boolean) => {
 /** Rejse til visning (gentagelser i træk er allerede slået sammen på serveren). */
 const seqOf = (o: DashOrder, fill: boolean) => (srcOf(o, fill) ? trailOf(o, fill).map((t) => t[0]) : ["unknown"]);
 
-/** Dage fra første kilde til køb. */
-const daysOf = (o: DashOrder, fill: boolean) => {
-  const s = srcOf(o, fill);
-  if (s === "ks") return o.days;
-  if (s === "sh") return Math.max(0, Math.floor((o.at - o.sj![0][1]) / 86_400_000));
-  return null;
+/** Tid fra første kilde til køb i ms (null, når kilden er ukendt). */
+const durOf = (o: DashOrder, fill: boolean) => {
+  const t = trailOf(o, fill);
+  return srcOf(o, fill) && t.length ? Math.max(0, o.at - t[0][1]) : null;
 };
+
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+/** "12 min", "3 t 5 min", "2 d 4 t", "12 dage". */
+function fmtDur(ms: number | null): string {
+  if (ms === null) return "–";
+  if (ms < MIN) return "under 1 min";
+  if (ms < HOUR) return Math.round(ms / MIN) + " min";
+  if (ms < DAY) {
+    const h = Math.floor(ms / HOUR), m = Math.round((ms % HOUR) / MIN);
+    return h + " t" + (m && h < 10 ? " " + m + " min" : "");
+  }
+  if (ms < 7 * DAY) {
+    const d = Math.floor(ms / DAY), h = Math.round((ms % DAY) / HOUR);
+    return d + (d === 1 ? " dag" : " dage") + (h ? " " + h + " t" : "");
+  }
+  return Math.round(ms / DAY) + " dage";
+}
 
 /** Fordeling for én ordre under én model; samme funktion som serveren og testene bruger. */
 const creditsOf = (o: DashOrder, m: ModelId, fill: boolean): [string, number][] =>
@@ -239,30 +255,33 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
   const pxIdx = sinceDay ? period.dates.indexOf(sinceDay) : -1;
 
   /* ---------- Tid til køb ---------- */
-  const B: [string, number, number][] = [["Samme dag", 0, 0], ["1 dag", 1, 1], ["2–3 dage", 2, 3], ["4–7 dage", 4, 7], ["8–14 dage", 8, 14], ["15+ dage", 15, 999]];
-  const dayList = filtered.map((o) => daysOf(o, fill)).filter((d): d is number => d !== null);
-  const withDays = dayList;
-  const hist = B.map((b) => dayList.filter((d) => d >= b[1] && d <= b[2]).length);
+  // Intervaller i ms: [fra, til). Første klik til køb måles fra kundens første kilde i vinduet.
+  const B: [string, number, number][] = [
+    ["Under 1 t", 0, HOUR], ["1–24 t", HOUR, DAY], ["1–3 dage", DAY, 3 * DAY], ["3–7 dage", 3 * DAY, 7 * DAY], ["7–14 dage", 7 * DAY, 14 * DAY], ["14+ dage", 14 * DAY, Infinity],
+  ];
+  const durList = filtered.map((o) => durOf(o, fill)).filter((d): d is number => d !== null);
+  const withDays = durList;
+  const hist = B.map((b) => durList.filter((d) => d >= b[1] && d < b[2]).length);
   const hmax = Math.max(1, ...hist);
-  const sortedDays = [...dayList].sort((a, b) => a - b);
-  const median = sortedDays.length ? sortedDays[Math.floor(sortedDays.length / 2)] : null;
+  const sortedDur = [...durList].sort((a, b) => a - b);
+  const median = sortedDur.length ? sortedDur[Math.floor(sortedDur.length / 2)] : null;
 
   /* ---------- Rejser ---------- */
   const paths = useMemo(() => {
-    const map = new Map<string, { seq: string[]; n: number; days: number; withDays: number }>();
+    const map = new Map<string, { seq: string[]; n: number; durs: number[] }>();
     for (const o of filtered) {
       const seq = seqOf(o, fill);
       const k = seq.join(">");
-      const e = map.get(k) ?? { seq, n: 0, days: 0, withDays: 0 };
+      const e = map.get(k) ?? { seq, n: 0, durs: [] };
       e.n++;
-      const d = daysOf(o, fill);
-      if (d !== null) {
-        e.days += d;
-        e.withDays++;
-      }
+      const d = durOf(o, fill);
+      if (d !== null) e.durs.push(d);
       map.set(k, e);
     }
-    return [...map.values()].sort((a, b) => b.n - a.n).slice(0, 7);
+    return [...map.values()]
+      .sort((a, b) => b.n - a.n)
+      .slice(0, 7)
+      .map((e) => ({ ...e, median: e.durs.length ? [...e.durs].sort((a, b) => a - b)[Math.floor(e.durs.length / 2)] : null }));
   }, [filtered, fill]);
 
   /* ---------- Indsigter (kun med nok data) ---------- */
@@ -297,6 +316,19 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
     return out;
   }, [A, enoughForInsights, unknown]);
   const dfD = new Intl.DateTimeFormat("da-DK", { day: "numeric", month: "short", timeZone: data.shop.timezone });
+
+  /* ---------- Tidslinje pr. ordre (hentes, når rækken foldes ud) ---------- */
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [tls, setTls] = useState<Record<string, OrderTimeline | "fejl">>({});
+  const toggleOrder = (id: string) => {
+    setOpenId((cur) => (cur === id ? null : id));
+    if (tls[id]) return;
+    const q = new URLSearchParams({ shop: data.shop.id, order: id, ...(data.includeTest ? { test: "1" } : {}) });
+    fetch("/api/journey?" + q)
+      .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((t: OrderTimeline) => setTls((m) => ({ ...m, [id]: t })))
+      .catch(() => setTls((m) => ({ ...m, [id]: "fejl" })));
+  };
 
   const shown = filtered.slice(0, 25);
   const shownSum = shown.reduce((s, o) => s + o.net, 0);
@@ -675,7 +707,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                   </div>
                   <div className="pmeta">
                     <b className="num">{nf0.format(p.n)}</b>
-                    <span>{pct(p.n / filtered.length)}{p.withDays ? " · " + (p.days / p.withDays < 0.5 ? "samme dag" : "gns. " + nf1.format(p.days / p.withDays) + " dage") : ""}</span>
+                    <span title="Median tid fra første klik til køb">{pct(p.n / filtered.length)}{p.median !== null ? " · " + fmtDur(p.median) : ""}</span>
                   </div>
                   <div className="pshare" aria-hidden="true"><span style={{ width: (p.n / paths[0].n) * 100 + "%" }} /></div>
                 </div>
@@ -686,7 +718,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
           <div className="stack">
             <section className="card" aria-labelledby="hist-h">
               <div className="card-h"><div><h2 id="hist-h">Tid fra første klik til køb</h2>
-                <span className="sub small">{median === null ? "Ingen koblede ordrer endnu." : median === 0 ? "Halvdelen køber samme dag som første klik." : `Halvdelen køber inden for ${median === 1 ? "1 dag" : median + " dage"} efter første klik.`}</span>
+                <span className="sub small">{median === null ? "Ingen ordrer med kendt kilde endnu." : `Halvdelen køber inden for ${fmtDur(median)} efter første klik.`}</span>
               </div></div>
               <div className="hist">
                 {hist.map((c, i) => (
@@ -742,7 +774,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
         {/* Ordrer */}
         <section className="card" id="ordrer" aria-labelledby="ord-h">
           <div className="card-h">
-            <div><h2 id="ord-h">Seneste ordrer</h2><span className="sub small">Hver ordre med hele sporet fra første kilde til køb. Tilskrevet efter {modelInfo.name.toLowerCase()}.</span></div>
+            <div><h2 id="ord-h">Seneste ordrer</h2><span className="sub small">Hver ordre med hele sporet fra første kilde til køb. Klik på en ordre for at se tidslinjen. Tilskrevet efter {modelInfo.name.toLowerCase()}.</span></div>
             {sel && <span className="filter">{nm(sel)}<button type="button" aria-label="Fjern filter" onClick={() => setSel(null)}>✕</button></span>}
           </div>
           <div className="tbox">
@@ -754,11 +786,15 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                 {shown.map((o) => {
                   const seq = seqOf(o, fill);
                   const src = srcOf(o, fill);
-                  const dd = daysOf(o, fill);
+                  const dd = durOf(o, fill);
+                  const isOpen = openId === o.id;
                   const credit = [...(A.credOf.get(o.id) ?? [])].sort((a, b) => b[1] - a[1]).map(([c, w]) => nm(c) + (w < 0.999 ? " " + pct(w) : "")).join(", ");
                   return (
-                    <tr key={o.id}>
+                    <Fragment key={o.id}>
+                    <tr className={"orow" + (isOpen ? " open" : "")} onClick={() => toggleOrder(o.id)}>
                       <td>
+                        <button type="button" className="exp" aria-expanded={isOpen} aria-label={(isOpen ? "Skjul" : "Vis") + " tidslinje for " + o.name}
+                          onClick={(e) => { e.stopPropagation(); toggleOrder(o.id); }}>{isOpen ? "▾" : "▸"}</button>
                         <b>{o.name}</b> {o.test && <span className="pill warn">test</span>}
                         {src === "sh" && <span className="pill sh" title="Ikke koblet til et besøg. Kilden er Shopifys bud (første og sidste besøg).">Shopifys bud</span>}
                       </td>
@@ -771,9 +807,17 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                         </span>
                         <span className="otext">{seq.map(nm).join(" → ")} → Køb</span>
                       </td>
-                      <td className="r muted">{dd === null ? "–" : dd === 0 ? "Samme dag" : dd === 1 ? "1 dag" : dd + " dage"}</td>
+                      <td className="r muted">{fmtDur(dd)}</td>
                       <td style={{ fontSize: 13 }}>{credit}</td>
                     </tr>
+                    {isOpen && (
+                      <tr className="tlrow">
+                        <td colSpan={6}>
+                          <Timeline o={o} src={src} tl={tls[o.id]} credit={credit} tz={data.shop.timezone} col={col} nm={nm} />
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   );
                 })}
                 {!shown.length && <tr><td colSpan={6} className="empty">Ingen ordrer i perioden.</td></tr>}
@@ -802,6 +846,82 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
           </>}
         </footer>
       </main>
+    </div>
+  );
+}
+
+/* ---------- Tidslinje for én ordre ---------- */
+interface TLItem { at: number; ch: string; detail?: string; repeat?: boolean }
+
+function Timeline({ o, src, tl, credit, tz, col, nm }: {
+  o: DashOrder; src: Src; tl: OrderTimeline | "fejl" | undefined; credit: string; tz: string;
+  col: (id: string) => string; nm: (id: string) => string;
+}) {
+  const df = new Intl.DateTimeFormat("da-DK", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: tz });
+  const loaded = tl && tl !== "fejl" ? tl : null;
+  // Klikspors egne besøg (alle, også gentagelser) eller Shopifys første og sidste besøg.
+  let items: TLItem[] = [];
+  if (src === "ks") {
+    items = loaded
+      ? loaded.touches.map((t, i, a) => ({
+          at: t.at, ch: t.ch, repeat: i > 0 && a[i - 1].ch === t.ch,
+          detail: [t.utm, t.ref && "fra " + t.ref, t.ids.length ? t.ids.join(", ") : null, t.landing && "landede på " + t.landing].filter(Boolean).join(" · "),
+        }))
+      : o.j.map(([ch, at]) => ({ at, ch }));
+  } else if (src === "sh") {
+    items = loaded ? loaded.shopify.map((t) => ({ at: t.at, ch: t.ch, detail: t.raw ? "Shopify: " + t.raw : undefined })) : (o.sj ?? []).map(([ch, at]) => ({ at, ch }));
+  }
+  const first = items[0]?.at ?? null;
+  const total = first === null ? null : o.at - first;
+  // Tidsakse: placering efter kvadratroden af tiden, så korte og lange rejser begge kan læses.
+  const pos = (at: number) => (total && total > 0 ? Math.sqrt((at - first!) / total) * 100 : 0);
+
+  if (!src) {
+    return (
+      <div className="tl empty-tl">
+        Ingen kilde: Klikspor så ikke noget besøg før købet (typisk afvist samtykke eller køb på en anden enhed), og Shopify har heller ingen kilde.
+        Ordren tælles med som Ukendt.
+      </div>
+    );
+  }
+  return (
+    <div className="tl">
+      {src === "sh" && <p className="tlnote"><span className="pill sh">Shopifys bud</span> Ikke koblet til et Klikspor-besøg. Shopify kender kun første og sidste besøg.</p>}
+      {items.length > 0 && (
+        <div className="axis" aria-hidden="true">
+          <span className="line" />
+          {items.map((it, i) => <i key={i} style={{ left: pos(it.at) + "%", background: col(it.ch) }} title={nm(it.ch)} />)}
+          <i className="buy" style={{ left: "100%" }} />
+          <span className="al">{df.format(first!)}</span>
+          <span className="ar">{df.format(o.at)} · {fmtDur(total)}</span>
+        </div>
+      )}
+      <ol className="tlist">
+        {items.map((it, i) => (
+          <li key={i} className={it.repeat ? "rep" : ""}>
+            <span className="dot" style={{ background: col(it.ch) }} />
+            <span className="when num">{df.format(it.at)}</span>
+            <span className="what">
+              <b>{nm(it.ch)}</b>{it.repeat && <span className="muted"> (samme kanal igen)</span>}
+              {it.detail && <span className="det">{it.detail}</span>}
+            </span>
+            <span className="gap num">{i === 0 ? "Første klik" : "+" + fmtDur(it.at - items[i - 1].at)}</span>
+          </li>
+        ))}
+        <li className="buyrow">
+          <span className="dot" />
+          <span className="when num">{df.format(o.at)}</span>
+          <span className="what"><b>Køb {o.name}</b> · {nf0.format(Math.round(o.net))}&nbsp;kr.<span className="det">Tilskrevet: {credit}</span></span>
+          <span className="gap num">{items.length ? "+" + fmtDur(o.at - items[items.length - 1].at) : ""}</span>
+        </li>
+      </ol>
+      <p className="tlnote muted">
+        {total !== null && <>{fmtDur(total)} fra første klik til køb{items.length > 1 ? `, ${items.length} besøg undervejs` : ""}. </>}
+        {loaded && loaded.olderOutside > 0 && <>{loaded.olderOutside} ældre besøg ligger uden for vinduet på {loaded.lookbackDays} dage og tæller ikke med. </>}
+        {src === "ks" && loaded && <>Koblet via {loaded.methods.map((m) => (m === "pixel" ? "pixel" : "kurv")).join(" og ")}. </>}
+        {tl === "fejl" && <>Detaljerne kunne ikke hentes; viser tiderne fra oversigten. </>}
+        {!tl && <>Henter detaljer …</>}
+      </p>
     </div>
   );
 }

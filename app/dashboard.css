@@ -232,3 +232,32 @@
 .dash .health.warn{background:var(--warn-soft);border-color:transparent}
 .dash .health ul{margin:6px 0;padding-left:18px}
 .dash .health a{font-weight:600}
+/* Tidslinje pr. ordre */
+.dash tr.orow{cursor:pointer}
+.dash tr.orow:hover td,.dash tr.orow.open td{background:var(--surface-2)}
+.dash .exp{border:0;background:none;color:var(--muted);font-size:12px;width:18px;padding:0;margin-right:4px;cursor:pointer}
+.dash tr.tlrow > td{background:var(--surface-2);padding:6px 16px 18px}
+.dash .tl{max-width:920px}
+.dash .tl .axis{position:relative;height:46px;margin:14px 8px 4px}
+.dash .tl .axis .line{position:absolute;left:0;right:0;top:10px;border-top:2px dotted var(--axis)}
+.dash .tl .axis i{position:absolute;top:5px;width:12px;height:12px;border-radius:50%;margin-left:-6px;box-shadow:0 0 0 2px var(--surface-2)}
+.dash .tl .axis i.buy{background:var(--accent);border-radius:3px}
+.dash .tl .axis .al,.dash .tl .axis .ar{position:absolute;top:24px;font-size:11px;color:var(--muted)}
+.dash .tl .axis .al{left:-6px}
+.dash .tl .axis .ar{right:-6px}
+.dash .tlist{list-style:none;margin:6px 0 0;padding:0;position:relative}
+.dash .tlist:before{content:"";position:absolute;left:5px;top:10px;bottom:14px;border-left:2px solid var(--line)}
+.dash .tlist li{display:grid;grid-template-columns:12px 150px 1fr auto;gap:12px;align-items:baseline;padding:7px 0;position:relative}
+.dash .tlist li .dot{width:12px;height:12px;border-radius:50%;align-self:center;box-shadow:0 0 0 3px var(--surface-2)}
+.dash .tlist li.buyrow .dot{background:var(--accent);border-radius:3px}
+.dash .tlist li.rep{opacity:.7}
+.dash .tlist .when{color:var(--ink-2);font-size:13px}
+.dash .tlist .what{font-size:14px;min-width:0}
+.dash .tlist .det{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.dash .tlist .gap{font-size:12px;color:var(--muted);white-space:nowrap}
+.dash .tlnote{font-size:12px;margin:8px 0 0}
+.dash .empty-tl{color:var(--muted);font-size:13px;padding:10px 0}
+@media (max-width:640px){
+  .dash .tlist li{grid-template-columns:12px 1fr auto}
+  .dash .tlist .when{grid-column:2;grid-row:2;font-size:12px}
+}
