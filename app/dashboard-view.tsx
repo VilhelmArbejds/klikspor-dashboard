@@ -62,8 +62,8 @@ const Logo = () => (
 );
 
 /**
- * Hvor kilden kommer fra: "ks" = koblet til Klikspors egne besøg, "sh" = Shopifys bud (kun når det er slået til
- * og ordren ikke kunne kobles), null = Ukendt.
+ * Hvor kilden kommer fra: "ks" = koblet til Klikspors egne besøg, "sh" = delvist spor fra Shopifys customerJourneySummary (kun når det er slået til
+ * og ordren ikke kunne kobles), null = Intet spor.
  */
 type Src = "ks" | "sh" | null;
 const srcOf = (o: DashOrder, fill: boolean): Src => (o.methods.length ? "ks" : fill && o.sj?.length ? "sh" : null);
@@ -106,7 +106,7 @@ const creditsOf = (o: DashOrder, m: ModelId, fill: boolean): [string, number][] 
     srcOf(o, fill) !== null,
   ).map((c) => [c.channel.id, c.weight]);
 
-/** Shopifys bud vises skraveret, så det ikke forveksles med Klikspors egne koblinger. */
+/** Delvist spor vises skraveret, så det ikke forveksles med Klikspors egne koblinger. */
 const SH_FILL = "repeating-linear-gradient(135deg, #7FE0C8 0 3px, #3E8C7A 3px 6px)";
 
 export interface DashUser {
@@ -171,7 +171,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
       return acc;
     };
     const cur = by(model);
-    // Hvor meget af hver kanals omsætning der bygger på Shopifys bud.
+    // Hvor meget af hver kanals omsætning der bygger på delvist spor.
     const curSh: Record<string, number> = {};
     ALL.forEach((o, k) => {
       if (srcOf(o, fill) !== "sh") return;
@@ -309,9 +309,9 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
     }
     out.push({
       ic: "?",
-      b: `${pct(unknown / Math.max(1, A.total.orders))} af ordrerne har ingen kendt kilde.`,
-      p: "Typisk kunder, der har afvist cookies, eller som har købt på en anden enhed. De tælles med som Ukendt, så totalen altid passer med shoppen."
-        + (A.shopify ? ` Yderligere ${pct(A.shopify / Math.max(1, A.total.orders))} bygger på Shopifys bud på kilden.` : ""),
+      b: `${pct(unknown / Math.max(1, A.total.orders))} af ordrerne har intet spor.`,
+      p: "Typisk kunder, der har afvist cookies, eller som har købt på en anden enhed. De tælles med som Intet spor, så totalen altid passer med shoppen."
+        + (A.shopify ? ` Yderligere ${pct(A.shopify / Math.max(1, A.total.orders))} har kun et delvist spor.` : ""),
     });
     return out;
   }, [A, enoughForInsights, unknown]);
@@ -410,19 +410,16 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
               Shoppen fik <strong>{nf0.format(A.total.orders)} ordrer</strong> for {kr(A.total.net)}{" "}
               {A.total.orders ? (
                 <>
-                  Klikspor kender kilden til <em>{pct(A.linked / A.total.orders)}</em>
-                  {A.shopify ? (
-                    A.linked ? <>, og Shopify har et bud på yderligere <em className="sh">{pct(A.shopify / A.total.orders)}</em></>
-                      : <>. Shopify har et bud på <em className="sh">{pct(A.shopify / A.total.orders)}</em></>
-                  ) : null}.
+                  Klikspor har det fulde spor for <em>{pct(A.linked / A.total.orders)}</em>
+                  {A.shopify ? <> og et delvist spor for <em className="sh">{pct(A.shopify / A.total.orders)}</em></> : null}.
                 </>
               ) : null}
             </p>
             <p>
               Hver ordre tælles præcis én gang, så summen altid er shoppens egne tal.{" "}
               {fill && hasShopify
-                ? "Ordrer, vi ikke kan koble til et besøg, får Shopifys bud på kilden, hvis Shopify har et, og står ellers som Ukendt."
-                : "Ordrer, vi ikke kan koble til et besøg, står som Ukendt i stedet for at forsvinde."}{" "}
+                ? "Fuldt spor er alle de besøg, Klikspor selv har set før købet. Delvist spor er kun første og sidste besøg fra shoppens ordredata, når Klikspor ikke selv så besøgene. Ordrer uden nogen af delene står som Intet spor i stedet for at forsvinde."
+                : "Ordrer, vi ikke kan koble til et besøg, står som Intet spor i stedet for at forsvinde."}{" "}
               {since && since > periodStart && sinceDay
                 ? `Pixelen har kørt siden ${dfD.format(since)}, så ordrer før det kan Klikspor ikke selv koble. `
                 : ""}
@@ -443,8 +440,8 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                     <div className="rv num">{nf0.format(A.total.orders)}</div>
                   </div>
                   <div className="rrow">
-                    <div className="rl"><b>Klikspor</b>{A.shopify ? "Koblet + Shopifys bud + Ukendt" : "Koblet til et besøg + Ukendt"}</div>
-                    <div className="rtrack" role="img" aria-label={`${A.linked} koblet, ${A.shopify} med Shopifys bud, ${unknown} ukendt`}>
+                    <div className="rl"><b>Klikspor</b>{A.shopify ? "Fuldt + delvist + intet spor" : "Fuldt spor + intet spor"}</div>
+                    <div className="rtrack" role="img" aria-label={`${A.linked} med fuldt spor, ${A.shopify} med delvist spor, ${unknown} uden spor`}>
                       {bar(A.linked, "#7FE0C8")}
                       {bar(A.shopify, SH_FILL)}
                       {bar(unknown, "#5E6B66")}
@@ -459,9 +456,9 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
                     <span className={"chk " + reconLabel.cls}><i />{reconLabel.t}</span>
                     <span style={{ fontSize: 12, color: "var(--hero-muted)" }}>
-                      <i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: "#7FE0C8", marginRight: 6 }} />koblet {nf0.format(A.linked)}
-                      {A.shopify ? <><i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: SH_FILL, margin: "0 6px 0 14px" }} />Shopifys bud {nf0.format(A.shopify)}</> : null}
-                      <i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: "#5E6B66", margin: "0 6px 0 14px" }} />ukendt {nf0.format(unknown)}
+                      <i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: "#7FE0C8", marginRight: 6 }} />fuldt spor {nf0.format(A.linked)}
+                      {A.shopify ? <><i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: SH_FILL, margin: "0 6px 0 14px" }} />delvist spor {nf0.format(A.shopify)}</> : null}
+                      <i style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: "#5E6B66", margin: "0 6px 0 14px" }} />intet spor {nf0.format(unknown)}
                     </span>
                   </div>
                 </>
@@ -493,7 +490,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
             <Spark vals={A.daily.map((d) => (d.orders ? d.net / d.orders : 0))} />
           </div>
           <div className="card kpi">
-            <div className="lab"><span>Kendt kilde</span>
+            <div className="lab"><span>Fuldt spor</span>
               {afterPx.length > 0 && (
                 <Delta cur={A.total.orders ? A.linked / A.total.orders : 0} prev={data.prev.orders ? data.prev.linked / data.prev.orders : 0} few={fewLinked} />
               )}
@@ -506,7 +503,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                   ? afterPx.length
                     ? `Af ${nf0.format(afterPx.length)} ordrer siden pixelen gik live ${dfD.format(since)}`
                     : `Ingen ordrer siden pixelen gik live ${dfD.format(since)}`
-                  : "Ordrer koblet til et besøg med samtykke"}
+                  : "Ordrer med alle besøg før købet"}
             </div>
             <Spark vals={A.daily.filter((d) => !sinceDay || d.date >= sinceDay).map((d) => (d.orders ? d.linked / d.orders : 0))} />
           </div>
@@ -522,12 +519,12 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
           </div>
           {hasShopify && (
             <div className="fillrow">
-              <span title="Shopify gemmer første og sidste besøg på ordren. Det er et grovere bud end Klikspors egne besøg, men bedre end ingenting.">
-                Ordrer uden kobling
+              <span title="Når Klikspor ikke selv så besøgene, kan første og sidste besøg fra shoppens ordredata bruges. Det er grovere end det fulde spor, men bedre end ingenting.">
+                Delvist spor
               </span>
-              <div className="seg sm" role="group" aria-label="Ordrer uden kobling">
-                <button type="button" aria-pressed={fill} onClick={() => pickFill(true)}>Brug Shopifys bud</button>
-                <button type="button" aria-pressed={!fill} onClick={() => pickFill(false)}>Vis som Ukendt</button>
+              <div className="seg sm" role="group" aria-label="Delvist spor">
+                <button type="button" aria-pressed={fill} onClick={() => pickFill(true)}>Medtag</button>
+                <button type="button" aria-pressed={!fill} onClick={() => pickFill(false)}>Vis som intet spor</button>
               </div>
             </div>
           )}
@@ -636,8 +633,8 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                           <span className="dot" style={{ background: col(c) }} />{nm(c)}
                           {CH[c]?.paid && <span className="pill" style={{ marginLeft: 4 }}>betalt</span>}
                           {(A.curSh[c] ?? 0) > 0.5 && b.net > 0 && (
-                            <span className="pill sh" style={{ marginLeft: 4 }} title="Andel af kanalens omsætning, der bygger på Shopifys bud på kilden">
-                              {A.curSh[c] >= b.net - 0.5 ? "Shopifys bud" : pct(A.curSh[c] / b.net) + " Shopifys bud"}
+                            <span className="pill sh" style={{ marginLeft: 4 }} title="Andel af kanalens omsætning, der bygger på delvist spor (kun første og sidste besøg)">
+                              {A.curSh[c] >= b.net - 0.5 ? "delvist spor" : pct(A.curSh[c] / b.net) + " delvist spor"}
                             </span>
                           )}
                         </button>
@@ -750,24 +747,25 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
 
         {/* Samtykke */}
         <section className="card" id="samtykke" aria-labelledby="cons-h">
-          <div className="card-h"><div><h2 id="cons-h">Samtykke og ukendte ordrer</h2>
+          <div className="card-h"><div><h2 id="cons-h">Samtykke og spor</h2>
             <span className="sub small">Klikspor registrerer kun besøg, hvor kunden har sagt ja til statistik og markedsføring.</span></div></div>
-          <div className="meter" role="img" aria-label={`${A.linked} koblet, ${unknown} ukendt`}>
+          <div className="meter" role="img" aria-label={`${A.linked} fuldt spor, ${A.shopify} delvist spor, ${unknown} intet spor`}>
             <span style={{ width: (A.linked / Math.max(1, A.total.orders)) * 100 + "%", background: "var(--accent)" }} />
             <span style={{ width: (A.shopify / Math.max(1, A.total.orders)) * 100 + "%", background: SH_FILL }} />
             <span style={{ width: (unknown / Math.max(1, A.total.orders)) * 100 + "%", background: col("unknown") }} />
           </div>
           <div className="keyrow" style={{ marginBottom: 14 }}>
-            <span><i style={{ background: "var(--accent)" }} />Koblet: {nf0.format(A.linked)} ordrer</span>
-            {A.shopify > 0 && <span><i style={{ background: SH_FILL }} />Shopifys bud: {nf0.format(A.shopify)} ordrer</span>}
-            <span><i style={{ background: col("unknown") }} />Ukendt: {nf0.format(unknown)} ordrer · {kr(unknownNet)}</span>
+            <span><i style={{ background: "var(--accent)" }} />Fuldt spor: {nf0.format(A.linked)} {A.linked === 1 ? "ordre" : "ordrer"}</span>
+            {A.shopify > 0 && <span><i style={{ background: SH_FILL }} />Delvist spor: {nf0.format(A.shopify)} {A.shopify === 1 ? "ordre" : "ordrer"}</span>}
+            <span><i style={{ background: col("unknown") }} />Intet spor: {nf0.format(unknown)} {unknown === 1 ? "ordre" : "ordrer"} · {kr(unknownNet)}</span>
             <span>{nf0.format(data.consent.sessions)} besøg med samtykke i perioden</span>
           </div>
           <p className="sub small" style={{ margin: 0, maxWidth: "80ch" }}>
-            En ordre bliver Ukendt, når vi ikke kan se et besøg før købet: kunden har afvist cookies, bruger en adblocker, har købt på en anden enhed,
-            eller cookien er udløbet (Safari sletter den efter 7 dage, ved annonceklik efter 24 timer). Hvis kunden først siger ja på en senere side,
-            kender vi besøget, men ikke den oprindelige kilde. Vi gætter ikke selv på kilden. Har Shopify registreret en kilde på ordren, kan
-            den bruges i stedet (vælg ovenfor). Shopify ser kun første og sidste besøg, så den rejse er kortere og grovere end Klikspors egen.
+            <b>Fuldt spor</b> betyder, at Klikspor selv har set alle besøg fra første klik til køb, på tværs af dage og kanaler. Det kræver
+            samtykke. <b>Delvist spor</b> bruges, når Klikspor ikke så besøgene, fx før pixelen var installeret eller ved køb på en anden enhed:
+            så kendes kun første og sidste besøg fra shoppens ordredata, og alt ind imellem mangler. <b>Intet spor</b> betyder, at ingen besøg
+            før købet kendes: kunden har afvist cookies, bruger en adblocker, eller cookien er udløbet (Safari sletter den efter 7 dage, ved
+            annonceklik efter 24 timer). Vi gætter ikke på kilden, og ordrerne tælles altid med, så totalen passer med shoppen.
           </p>
         </section>
 
@@ -796,7 +794,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                         <button type="button" className="exp" aria-expanded={isOpen} aria-label={(isOpen ? "Skjul" : "Vis") + " tidslinje for " + o.name}
                           onClick={(e) => { e.stopPropagation(); toggleOrder(o.id); }}>{isOpen ? "▾" : "▸"}</button>
                         <b>{o.name}</b> {o.test && <span className="pill warn">test</span>}
-                        {src === "sh" && <span className="pill sh" title="Ikke koblet til et besøg. Kilden er Shopifys bud (første og sidste besøg).">Shopifys bud</span>}
+                        {src === "sh" && <span className="pill sh" title="Klikspor så ikke selv besøgene. Kun første og sidste besøg fra shoppens ordredata.">delvist spor</span>}
                       </td>
                       <td className="muted">{dfO.format(o.at)}</td>
                       <td className="r">{kr(o.net)}</td>
@@ -837,7 +835,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
 
         <footer className="foot">
           <span>Ordrer fra shoppens webhook og natlig afstemning</span>
-          <span>Samtykke respekteres, ukendte kilder tælles med</span>
+          <span>Samtykke respekteres, ordrer uden spor tælles med</span>
           <span>Data i EU (Frankfurt)</span>
           {user.admin && <>
             <a href={"/status?" + new URLSearchParams({ shop: data.shop.id }).toString()}>Teknisk status</a>
@@ -869,7 +867,7 @@ function Timeline({ o, src, tl, credit, tz, col, nm }: {
         }))
       : o.j.map(([ch, at]) => ({ at, ch }));
   } else if (src === "sh") {
-    items = loaded ? loaded.shopify.map((t) => ({ at: t.at, ch: t.ch, detail: t.raw ? "Shopify: " + t.raw : undefined })) : (o.sj ?? []).map(([ch, at]) => ({ at, ch }));
+    items = loaded ? loaded.shopify.map((t) => ({ at: t.at, ch: t.ch, detail: t.raw ? "Fra ordredata: " + t.raw : undefined })) : (o.sj ?? []).map(([ch, at]) => ({ at, ch }));
   }
   const first = items[0]?.at ?? null;
   const total = first === null ? null : o.at - first;
@@ -879,14 +877,13 @@ function Timeline({ o, src, tl, credit, tz, col, nm }: {
   if (!src) {
     return (
       <div className="tl empty-tl">
-        Ingen kilde: Klikspor så ikke noget besøg før købet (typisk afvist samtykke eller køb på en anden enhed), og Shopify har heller ingen kilde.
-        Ordren tælles med som Ukendt.
+        Intet spor: ingen besøg før købet er kendt, typisk fordi kunden har afvist cookies. Ordren tælles med, så totalen passer med shoppen.
       </div>
     );
   }
   return (
     <div className="tl">
-      {src === "sh" && <p className="tlnote"><span className="pill sh">Shopifys bud</span> Ikke koblet til et Klikspor-besøg. Shopify kender kun første og sidste besøg.</p>}
+      {src === "sh" && <p className="tlnote"><span className="pill sh">delvist spor</span> Klikspor så ikke selv besøgene. Kun første og sidste besøg er kendt (fra shoppens ordredata); besøg ind imellem mangler.</p>}
       {items.length > 0 && (
         <div className="axis" aria-hidden="true">
           <span className="line" />

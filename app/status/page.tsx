@@ -110,9 +110,9 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
           <div className="note">Nettosalg {kr(total)} ekskl. moms og fragt</div>
         </div>
         <div className="card kpi">
-          <div className="lab">Koblet til et besøg</div>
+          <div className="lab">Fuldt spor</div>
           <div className="val">{pct(linked, reports.length)}</div>
-          <div className="note">{linked} af {reports.length} · pixel {viaPixel} · kurv {viaCart}{withShopify ? ` · Shopifys bud på ${withShopify} mere` : ""}</div>
+          <div className="note">{linked} af {reports.length} · pixel {viaPixel} · kurv {viaCart}{withShopify ? ` · delvist spor på ${withShopify} mere` : ""}</div>
         </div>
         <div className="card kpi">
           <div className="lab">Besøg med samtykke</div>
@@ -132,7 +132,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
 
       <section className="card">
         <h2>Kanaler pr. attributionsmodel</h2>
-        <p className="sub" style={{ marginBottom: 12 }}>Klikspors egne koblinger, uden Shopifys bud. Nettosalg ekskl. moms. Hver kolonne summer til {kr(total)} og {reports.length} ordrer.</p>
+        <p className="sub" style={{ marginBottom: 12 }}>Kun fuldt spor (Klikspors egne koblinger), uden delvist spor. Nettosalg ekskl. moms. Hver kolonne summer til {kr(total)} og {reports.length} ordrer.</p>
         <div className="tbox">
           <table>
             <thead>
@@ -164,11 +164,11 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
 
       <section className="card">
         <h2>Ordrer</h2>
-        <p className="sub" style={{ marginBottom: 12 }}>Hver ordre med rejsen inden for {shop.lookback_days} dage før købet. "Shopifys bud" er Shopifys første og sidste besøg oversat med samme kanalregler (betaling og MitID springes over); det bruges kun i dashboardet for ordrer uden kobling.</p>
+        <p className="sub" style={{ marginBottom: 12 }}>Hver ordre med rejsen inden for {shop.lookback_days} dage før købet. "Delvist spor" er første og sidste besøg fra Shopifys ordredata (customerJourneySummary) oversat med samme kanalregler (betaling og MitID springes over); det bruges kun i dashboardet for ordrer uden kobling.</p>
         <div className="tbox">
           <table>
             <thead>
-              <tr><th>Ordre</th><th>Tid</th><th className="r">Netto ekskl. moms</th><th>Kobling</th><th>Rejse</th><th className="r">Dage</th><th>Sidste klik</th><th>Første klik</th><th>Shopifys bud</th></tr>
+              <tr><th>Ordre</th><th>Tid</th><th className="r">Netto ekskl. moms</th><th>Kobling</th><th>Rejse</th><th className="r">Dage</th><th>Sidste klik</th><th>Første klik</th><th>Delvist spor</th></tr>
             </thead>
             <tbody>
               {reports.slice(0, 50).map((r) => {
@@ -182,7 +182,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
                     <td className="muted">{dt.format(r.created_at)}</td>
                     <td className="r">{kr(r.net_ex_vat)}</td>
                     <td>{r.linked ? <span className="pill ok">{r.link_methods.join(" + ")}</span> : <span className="pill bad">ingen</span>}</td>
-                    <td>{r.linked ? [...r.journey.map((t) => t.channel.name), "Køb"].join(" → ") : <span className="muted">Ukendt</span>}</td>
+                    <td>{r.linked ? [...r.journey.map((t) => t.channel.name), "Køb"].join(" → ") : <span className="muted">Intet spor</span>}</td>
                     <td className="r muted">{r.days ?? "–"}</td>
                     <td>{r.credits.last.map((c) => c.channel.name).join(", ")}</td>
                     <td>{r.credits.first.map((c) => c.channel.name).join(", ")}</td>

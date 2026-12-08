@@ -60,7 +60,7 @@ export const CHANNELS = {
   other_campaign: C("other_campaign", "Øvrige kampagner", "henvisning", false),
   referral: C("referral", "Henvisning", "henvisning", false),
   direct: C("direct", "Direkte", "direkte", false),
-  unknown: C("unknown", "Ukendt", "ukendt", false),
+  unknown: C("unknown", "Intet spor", "ukendt", false),
 } as const satisfies Record<string, Channel>;
 
 export type ChannelId = keyof typeof CHANNELS;

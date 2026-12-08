@@ -131,7 +131,7 @@ export default async function Admin() {
                 )}
                 <dl className="facts">
                   <div><dt>Ordrer, 30 dage</dt><dd>{s.orders30}</dd></div>
-                  <div><dt>Kendt kilde</dt><dd>{linkedPct === null ? "–" : linkedPct + " %"}</dd></div>
+                  <div><dt>Fuldt spor</dt><dd>{linkedPct === null ? "–" : linkedPct + " %"}</dd></div>
                   <div><dt>Seneste kilde fra pixel</dt><dd>{s.last_touch ? dt.format(new Date(s.last_touch)) : <span className="pill warn">ingen endnu</span>}</dd></div>
                   <div><dt>Afstemning (35 dage)</dt><dd>{Number(s.recon_checked) === 0 ? <span className="pill">ikke kørt</span> : Number(s.recon_bad) ? <span className="pill bad">{s.recon_bad} dage afviger</span> : <span className="pill ok">passer</span>}</dd></div>
                   {!s.is_demo && <>
