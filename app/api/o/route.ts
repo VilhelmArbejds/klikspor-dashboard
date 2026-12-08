@@ -11,7 +11,7 @@ export async function POST(req: Request) {
   try {
     const shop = await shopByKey(db(), String(p.k));
     const orderId = normalizeOrderId(p.o);
-    if (shop && orderId) await recordLink(db(), shop, orderId, String(p.v), "pixel", p.c ?? {});
+    if (shop && orderId) await recordLink(db(), shop, orderId, String(p.v), "pixel", p.c ?? {}, { client: p.ci, customer: p.cu });
   } catch (e) {
     console.error("link", (e as Error).message);
   }

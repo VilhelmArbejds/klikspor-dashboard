@@ -1,7 +1,7 @@
 import type { Db } from "./db";
 import type { Shop } from "./collect";
 import { classify, CHANNELS } from "./channels";
-import { shopifyJourney } from "./report";
+import { shopifyFirstAction, shopifyJourney, VISITOR_EXPANSION } from "./report";
 
 /**
  * Hele rejsen for én ordre med tidspunkter og kildedetaljer, til tidslinjen i dashboardet.
@@ -16,6 +16,10 @@ export interface TimelineTouch {
   landing: string | null;
   ids: string[]; // klik-id-typer og affiliate-parametre, fx "gclid", "pacid=1234"
   newSession: boolean;
+  /** Hvordan besøget blev koblet: direkte, samme kunde (anden enhed/tidligere ordre), samme browser, eller Shopifys ordredata. */
+  via: "link" | "customer" | "client" | "shopify";
+  /** Sessionen startede inde på shoppen (samtykke givet senere end landingssiden). */
+  internal: boolean;
 }
 export interface OrderTimeline {
   id: string;
@@ -36,7 +40,7 @@ interface Row {
   touches: {
     occurred_at: string; utm_source: string | null; utm_medium: string | null; utm_campaign: string | null;
     click_id_types: string[]; aff_params: Record<string, string> | string; referrer_host: string | null;
-    landing_path: string | null; new_session: boolean;
+    landing_path: string | null; new_session: boolean; internal_start: boolean; via: "link" | "customer" | "client";
   }[] | string | null;
   older: string | number;
 }
@@ -48,17 +52,20 @@ export async function orderTimeline(db: Db, shop: Shop, orderId: string, include
     `with o as (
        select order_id, order_name, created_at, shopify_journey from ks.orders where shop_id = $1 and order_id = $2
      ),
-     v as (select distinct visitor_id, method from ks.order_links where shop_id = $1 and order_id = $2),
+     l as (select order_id, visitor_id, method, client_ref, customer_ref from ks.order_links where shop_id = $1 and order_id = $2),
+     ${VISITOR_EXPANSION},
+     vv as (select visitor_id, min(case via when 'link' then 1 when 'customer' then 2 else 3 end) as rank from vis group by visitor_id),
      t as (
-       select t.* from ks.touchpoints t, o
-       where t.shop_id = $1 and t.visitor_id in (select visitor_id from v) and t.occurred_at < o.created_at and ($4 or not t.is_test)
+       select t.*, case vv.rank when 1 then 'link' when 2 then 'customer' else 'client' end as via
+       from ks.touchpoints t join vv using (visitor_id), o
+       where t.shop_id = $1 and t.occurred_at < o.created_at and ($4 or not t.is_test)
      )
      select (select row_to_json(o) from o) as order,
-            (select coalesce(json_agg(distinct method), '[]'::json) from v) as methods,
+            (select coalesce(json_agg(distinct method), '[]'::json) from l) as methods,
             (select coalesce(json_agg(json_build_object(
                'occurred_at', occurred_at, 'utm_source', utm_source, 'utm_medium', utm_medium, 'utm_campaign', utm_campaign,
                'click_id_types', click_id_types, 'aff_params', aff_params, 'referrer_host', referrer_host,
-               'landing_path', landing_path, 'new_session', new_session) order by occurred_at), '[]'::json)
+               'landing_path', landing_path, 'new_session', new_session, 'internal_start', internal_start, 'via', via) order by occurred_at), '[]'::json)
              from t, o where t.occurred_at >= o.created_at - ($3 || ' days')::interval) as touches,
             (select count(*) from t, o where t.occurred_at < o.created_at - ($3 || ' days')::interval) as older`,
     [shop.id, orderId, String(shop.lookback_days), includeTest],
@@ -66,7 +73,7 @@ export async function orderTimeline(db: Db, shop: Shop, orderId: string, include
   const o = parse(r?.order ?? null);
   if (!o) return null;
   const at = new Date(o.created_at);
-  const touches: TimelineTouch[] = (parse(r.touches) ?? []).map((t) => {
+  let touches: TimelineTouch[] = (parse(r.touches) ?? []).map((t) => {
     const aff = (parse(t.aff_params) ?? {}) as Record<string, string>;
     const ch = classify(
       { utm_source: t.utm_source, utm_medium: t.utm_medium, utm_campaign: t.utm_campaign, click_id_types: t.click_id_types, aff_params: aff, referrer_host: t.referrer_host },
@@ -81,6 +88,8 @@ export async function orderTimeline(db: Db, shop: Shop, orderId: string, include
       landing: t.landing_path,
       ids: [...(t.click_id_types ?? []), ...Object.entries(aff).map(([k, v]) => `${k}=${v}`)],
       newSession: t.new_session,
+      via: t.via,
+      internal: !!t.internal_start,
     };
   });
   const methods = parse(r.methods) ?? [];
@@ -96,6 +105,18 @@ export async function orderTimeline(db: Db, shop: Shop, orderId: string, include
     const src = [sj?.first, sj?.last].find((v) => v?.at && new Date(String(v.at)).getTime() === t.at.getTime());
     return { at: t.at.getTime(), ch: t.channel.id, raw: rawOf(src) };
   });
+  // Samme fletning af Shopifys første besøg som i rapporterne (lib/report.ts → mergeShopifyFirst).
+  if (methods.length) {
+    const sf = sjTouches[0];
+    const asTouch = (t: { at: number; ch: string; raw: string }): TimelineTouch => ({
+      at: t.at, ch: t.ch, utm: null, ref: null, landing: null, ids: t.raw ? [t.raw] : [], newSession: true, via: "shopify", internal: false,
+    });
+    const own = touches.map((t) => ({ at: new Date(t.at), channel: { id: t.ch } as never, internal: t.internal }));
+    const action = shopifyFirstAction(own, sf);
+    if (action === "only") touches = shopify.map(asTouch);
+    else if (action === "replace") touches = [asTouch(shopify[0]), ...touches.slice(1)];
+    else if (action === "prepend") touches = [asTouch(shopify[0]), ...touches];
+  }
   return {
     id: o.order_id,
     name: o.order_name,

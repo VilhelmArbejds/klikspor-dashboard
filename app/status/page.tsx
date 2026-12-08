@@ -2,6 +2,8 @@ import "../dashboard.css";
 import "../admin/admin.css";
 import { db } from "@/lib/db";
 import { checkShop } from "@/lib/health";
+import { otherSourceOrders } from "@/lib/dashboard";
+import { otherSourcesText } from "@/lib/format";
 import { logoutAction } from "../login/actions";
 import { pickShop } from "@/lib/shopctx";
 import { requireAdmin } from "@/lib/session";
@@ -32,7 +34,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
   const to = new Date(Date.now() + 60_000);
   const from = new Date(to.getTime() - days * 86_400_000);
 
-  const [reports, recon, touches, runs, touchCount, health] = await Promise.all([
+  const [reports, recon, touches, runs, touchCount, health, other] = await Promise.all([
     orderReports(d, shop, from, to, { includeTest }),
     d.query<{ day: string; ks_orders: number; ks_net_ex_vat: string; shop_orders: number | null; shop_net_ex_vat: string | null; note: string | null; checked_at: Date }>(
       `select to_char(day, 'YYYY-MM-DD') as day, ks_orders, ks_net_ex_vat, shop_orders, shop_net_ex_vat, note, checked_at
@@ -54,11 +56,21 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
       [shop.id, from.toISOString(), includeTest],
     ),
     checkShop(d, shop).catch(() => []),
+    otherSourceOrders(d, shop, from, to, includeTest),
   ]);
 
   const total = reports.reduce((s, r) => s + r.net_ex_vat, 0);
   const linked = reports.filter((r) => r.linked).length;
   const withShopify = reports.filter((r) => !r.linked && r.shopify.length > 0).length;
+  const viaCustomer = reports.filter((r) => r.link_methods.includes("customer")).length;
+  const viaClient = reports.filter((r) => r.link_methods.includes("client")).length;
+  const viaShopifyFirst = reports.filter((r) => r.linked && r.journey.some((t) => t.via === "shopify")).length;
+  // Krydstjek: vores sidste ikke-direkte kilde (kun egne besøg) mod Shopifys, for koblede ordrer hvor begge kender en.
+  const lnd = (ts: { channel: { id: string }; via?: string }[]) => [...ts].reverse().find((t) => t.channel.id !== "direct")?.channel.id ?? "direct";
+  const cross = reports
+    .filter((r) => r.linked && r.shopify.length && r.journey.some((t) => t.via !== "shopify"))
+    .map((r) => ({ r, ours: lnd(r.journey.filter((t) => t.via !== "shopify")), theirs: lnd(r.shopify) }));
+  const agree = cross.filter((x) => x.ours === x.theirs).length;
   const viaPixel = reports.filter((r) => r.link_methods.includes("pixel")).length;
   const viaCart = reports.filter((r) => r.link_methods.includes("cart_attribute")).length;
   const reconChecked = recon.filter((r) => r.shop_orders !== null);
@@ -112,7 +124,12 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
         <div className="card kpi">
           <div className="lab">Fuldt spor</div>
           <div className="val">{pct(linked, reports.length)}</div>
-          <div className="note">{linked} af {reports.length} · pixel {viaPixel} · kurv {viaCart}{withShopify ? ` · delvist spor på ${withShopify} mere` : ""}</div>
+          <div className="note">
+            {linked} af {reports.length} · pixel {viaPixel} · kurv {viaCart}
+            {viaCustomer ? ` · samme kunde ${viaCustomer}` : ""}{viaClient ? ` · samme browser ${viaClient}` : ""}
+            {viaShopifyFirst ? ` · første besøg fra ordredata ${viaShopifyFirst}` : ""}
+            {withShopify ? ` · delvist spor på ${withShopify} mere` : ""}
+          </div>
         </div>
         <div className="card kpi">
           <div className="lab">Besøg med samtykke</div>
@@ -128,6 +145,33 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
             {lastNightly ? <>Sidste sync {dt.format(new Date(lastNightly.started_at))} {lastNightly.ok ? "" : "· FEJLEDE"}</> : "Ingen natlig sync endnu"}
           </div>
         </div>
+      </section>
+
+      <section className="card">
+        <h2>Krydstjek mod Shopify</h2>
+        <p className="sub" style={{ margin: 0 }}>
+          {cross.length
+            ? <>{agree} af {cross.length} ordrer ({pct(agree, cross.length)}) har samme sidste ikke-direkte kilde hos Klikspor og Shopify.
+                Uenighed er normalt, når Klikspor ser flere besøg end Shopifys første og sidste, men mange uenigheder kan pege på en fejl i kanalreglerne.</>
+            : <>Ingen koblede ordrer med Shopify-kilde i perioden endnu.</>}
+          {other.length > 0 && <> · Ikke med (andre salgskanaler): {otherSourcesText(other)}.</>}
+        </p>
+        {cross.some((x) => x.ours !== x.theirs) && (
+          <div className="tbox" style={{ marginTop: 12 }}>
+            <table>
+              <thead><tr><th>Ordre</th><th>Klikspor</th><th>Shopify</th></tr></thead>
+              <tbody>
+                {cross.filter((x) => x.ours !== x.theirs).slice(0, 10).map((x) => (
+                  <tr key={x.r.order_id}>
+                    <td><b>{x.r.order_name}</b></td>
+                    <td>{CHANNELS[x.ours as keyof typeof CHANNELS]?.name ?? x.ours}</td>
+                    <td>{CHANNELS[x.theirs as keyof typeof CHANNELS]?.name ?? x.theirs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section className="card">
@@ -164,7 +208,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
 
       <section className="card">
         <h2>Ordrer</h2>
-        <p className="sub" style={{ marginBottom: 12 }}>Hver ordre med rejsen inden for {shop.lookback_days} dage før købet. "Delvist spor" er første og sidste besøg fra Shopifys ordredata (customerJourneySummary) oversat med samme kanalregler (betaling og MitID springes over); det bruges kun i dashboardet for ordrer uden kobling.</p>
+        <p className="sub" style={{ marginBottom: 12 }}>Hver ordre med rejsen inden for {shop.lookback_days} dage før købet. * = første besøg hentet fra Shopifys ordredata. "Delvist spor" er første og sidste besøg fra Shopifys ordredata (customerJourneySummary) oversat med samme kanalregler (betaling og MitID springes over); det bruges kun i dashboardet for ordrer uden kobling.</p>
         <div className="tbox">
           <table>
             <thead>
@@ -181,8 +225,8 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
                     <td><b>{r.order_name}</b> {r.is_test && <span className="pill warn">test</span>}</td>
                     <td className="muted">{dt.format(r.created_at)}</td>
                     <td className="r">{kr(r.net_ex_vat)}</td>
-                    <td>{r.linked ? <span className="pill ok">{r.link_methods.join(" + ")}</span> : <span className="pill bad">ingen</span>}</td>
-                    <td>{r.linked ? [...r.journey.map((t) => t.channel.name), "Køb"].join(" → ") : <span className="muted">Intet spor</span>}</td>
+                    <td>{r.linked ? <span className="pill ok">{r.link_methods.map((m) => ({ pixel: "pixel", cart_attribute: "kurv", customer: "kunde", client: "browser" })[m] ?? m).join(" + ")}</span> : <span className="pill bad">ingen</span>}</td>
+                    <td>{r.linked ? [...r.journey.map((t) => t.channel.name + (t.via === "shopify" ? "*" : "")), "Køb"].join(" → ") : <span className="muted">Intet spor</span>}</td>
                     <td className="r muted">{r.days ?? "–"}</td>
                     <td>{r.credits.last.map((c) => c.channel.name).join(", ")}</td>
                     <td>{r.credits.first.map((c) => c.channel.name).join(", ")}</td>

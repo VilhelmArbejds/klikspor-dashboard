@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, useTransition } from "r
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { DashData, DashOrder } from "@/lib/dashboard";
+import { otherSourcesText } from "@/lib/format";
 import { attribute, type ModelId } from "@/lib/attribution";
 import { CHANNELS } from "@/lib/channels";
 import { logoutAction } from "./login/actions";
@@ -424,6 +425,8 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
                 ? `Pixelen har kørt siden ${dfD.format(since)}, så ordrer før det kan Klikspor ikke selv koble. `
                 : ""}
               {!since ? "Pixelen har ikke sendt data endnu. " : ""}
+              {data.otherSources.length > 0 &&
+                `Ikke med: ${otherSourcesText(data.otherSources)} fra andre salgskanaler end webshoppen, som ikke har nogen klikrejse. `}
               Beløb er ekskl. moms og fragt
               {data.shop.vatDerived ? ` (momsen er trukket ud med ${nf0.format(data.shop.vatRate * 100)} %, fordi shoppen ikke beregner moms i Shopify)` : ""}.
             </p>
@@ -849,7 +852,13 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
 }
 
 /* ---------- Tidslinje for én ordre ---------- */
-interface TLItem { at: number; ch: string; detail?: string; repeat?: boolean }
+interface TLItem { at: number; ch: string; detail?: string; repeat?: boolean; tag?: string }
+
+const VIA_TAG: Record<string, string> = {
+  shopify: "fra ordredata",
+  customer: "samme kunde, anden enhed",
+  client: "samme browser",
+};
 
 function Timeline({ o, src, tl, credit, tz, col, nm }: {
   o: DashOrder; src: Src; tl: OrderTimeline | "fejl" | undefined; credit: string; tz: string;
@@ -862,10 +871,13 @@ function Timeline({ o, src, tl, credit, tz, col, nm }: {
   if (src === "ks") {
     items = loaded
       ? loaded.touches.map((t, i, a) => ({
-          at: t.at, ch: t.ch, repeat: i > 0 && a[i - 1].ch === t.ch,
-          detail: [t.utm, t.ref && "fra " + t.ref, t.ids.length ? t.ids.join(", ") : null, t.landing && "landede på " + t.landing].filter(Boolean).join(" · "),
+          at: t.at, ch: t.ch, repeat: i > 0 && a[i - 1].ch === t.ch, tag: VIA_TAG[t.via],
+          detail: t.via === "shopify"
+            ? (t.ids[0] ? "Shopify: " + t.ids[0] : "Shopifys første besøg")
+            : [t.utm, t.ref && "fra " + t.ref, t.ids.length ? t.ids.join(", ") : null, t.landing && "landede på " + t.landing,
+               t.internal ? "samtykke givet efter landingssiden" : null].filter(Boolean).join(" · "),
         }))
-      : o.j.map(([ch, at]) => ({ at, ch }));
+      : o.j.map(([ch, at, sh]) => ({ at, ch, tag: sh ? VIA_TAG.shopify : undefined }));
   } else if (src === "sh") {
     items = loaded ? loaded.shopify.map((t) => ({ at: t.at, ch: t.ch, detail: t.raw ? "Fra ordredata: " + t.raw : undefined })) : (o.sj ?? []).map(([ch, at]) => ({ at, ch }));
   }
@@ -900,6 +912,7 @@ function Timeline({ o, src, tl, credit, tz, col, nm }: {
             <span className="when num">{df.format(it.at)}</span>
             <span className="what">
               <b>{nm(it.ch)}</b>{it.repeat && <span className="muted"> (samme kanal igen)</span>}
+              {it.tag && <span className="pill tag">{it.tag}</span>}
               {it.detail && <span className="det">{it.detail}</span>}
             </span>
             <span className="gap num">{i === 0 ? "Første klik" : "+" + fmtDur(it.at - items[i - 1].at)}</span>
@@ -916,6 +929,7 @@ function Timeline({ o, src, tl, credit, tz, col, nm }: {
         {total !== null && <>{fmtDur(total)} fra første klik til køb{items.length > 1 ? `, ${items.length} besøg undervejs` : ""}. </>}
         {loaded && loaded.olderOutside > 0 && <>{loaded.olderOutside} ældre besøg ligger uden for vinduet på {loaded.lookbackDays} dage og tæller ikke med. </>}
         {src === "ks" && loaded && <>Koblet via {loaded.methods.map((m) => (m === "pixel" ? "pixel" : "kurv")).join(" og ")}. </>}
+        {src === "ks" && loaded?.touches.some((t) => t.via === "shopify") && <>Første besøg er hentet fra shoppens ordredata, fordi pixelen ikke så det (fx samtykke givet senere eller cookie slettet af Safari). </>}
         {tl === "fejl" && <>Detaljerne kunne ikke hentes; viser tiderne fra oversigten. </>}
         {!tl && <>Henter detaljer …</>}
       </p>

@@ -261,3 +261,4 @@
   .dash .tlist li{grid-template-columns:12px 1fr auto}
   .dash .tlist .when{grid-column:2;grid-row:2;font-size:12px}
 }
+.dash .tlist .pill.tag{margin-left:8px;font-size:11px;font-weight:500;background:transparent;border:1px solid var(--line);color:var(--muted)}

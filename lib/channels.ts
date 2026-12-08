@@ -3,7 +3,7 @@
  * så ændrede regler slår igennem bagud. Rækkefølgen er prioriteten:
  * affiliate-parametre → klik-id'er → UTM → henvisning → direkte.
  */
-export const RULES_VERSION = "2026-12-04";
+export const RULES_VERSION = "2026-12-08";
 
 export type ChannelGroup =
   | "annoncer"
@@ -48,10 +48,13 @@ export const CHANNELS = {
   aff_awin: C("aff_awin", "Awin", "affiliate", true),
   aff_tradedoubler: C("aff_tradedoubler", "Tradedoubler", "affiliate", true),
   aff_heylink: C("aff_heylink", "Heylink", "affiliate", true),
+  aff_addrevenue: C("aff_addrevenue", "Addrevenue", "affiliate", true),
+  aff_makeinfluence: C("aff_makeinfluence", "Makeinfluence", "affiliate", true),
   aff_other: C("aff_other", "Anden affiliate", "affiliate", true),
   pricerunner: C("pricerunner", "Pricerunner", "prissammenligning", true),
   prisjagt: C("prisjagt", "Prisjagt", "prissammenligning", true),
   vivino: C("vivino", "Vivino", "prissammenligning", false),
+  other_price: C("other_price", "Anden prisportal", "prissammenligning", true),
   email: C("email", "Nyhedsbrev", "nyhedsbrev", false),
   organic_search: C("organic_search", "Organisk søgning", "organisk", false),
   google_free: C("google_free", "Google Shopping, gratis", "organisk", false),
@@ -68,7 +71,7 @@ export type ChannelId = keyof typeof CHANNELS;
 /** Klik-id'er vi registrerer (kun typen gemmes, aldrig værdien). */
 export const CLICK_ID_PARAMS = [
   "gclid", "gbraid", "wbraid", "dclid", "msclkid", "fbclid", "ttclid",
-  "li_fat_id", "ScCid", "epik", "twclid", "_kx",
+  "li_fat_id", "ScCid", "epik", "twclid", "_kx", "srsltid",
 ] as const;
 
 /** Affiliate-parametre pr. netværk (samme liste som scanneren). */
@@ -78,6 +81,8 @@ export const AFFILIATE_PARAMS: Record<string, ChannelId> = {
   awc: "aff_awin",
   tduid: "aff_tradedoubler",
   hltid: "aff_heylink",
+  _miid: "aff_makeinfluence",
+  irclickid: "aff_other", // Impact
 };
 
 const PAID_MEDIUM = /^(cpc|ppc|cpm|cpv|paid|paid[ _-]?(social|search|media|ads?)|social[ _-]?paid|display|banner|retargeting|remarketing|sponsored|ads?)$/i;
@@ -96,13 +101,34 @@ const EXCLUDED_REFERRER = [
   /(^|\.)mitid\.dk$/, /(^|\.)nemid\.nu$/, /(^|\.)accounts\.google\.com$/,
 ];
 
+/** Netværk, der kendes på utm_source (fx Addrevenue sætter utm_source=addrevenue.io&utm_medium=affiliate). */
+const AFF_SOURCES: [RegExp, ChannelId][] = [
+  [/addrevenue/, "aff_addrevenue"], [/partner-?ads/, "aff_partnerads"], [/adtraction/, "aff_adtraction"],
+  [/awin/, "aff_awin"], [/tradedoubler/, "aff_tradedoubler"], [/heylink/, "aff_heylink"], [/makeinfluence/, "aff_makeinfluence"],
+];
+
+/**
+ * Referrers fra Android-apps kommer som android-app://<pakke>/, så værten er pakkenavnet.
+ * Gmail-appen er e-mail, Google-appen (Discover og søgning) er organisk søgning.
+ */
+const APP_HOSTS: [RegExp, ChannelId][] = [
+  [/^com\.google\.android\.gm$/, "email"],
+  [/^com\.microsoft\.office\.outlook$/, "email"],
+  [/^com\.google\.android\.googlequicksearchbox$/, "organic_search"],
+  [/^com\.(facebook\.(katana|orca|lite)|instagram\.android|zhiliaoapp\.musically|ss\.android\.ugc\.trill|pinterest|linkedin\.android|reddit\.frontpage|snapchat\.android|twitter\.android)$/, "organic_social"],
+  [/^com\.openai\.chatgpt$|^ai\.perplexity\.app\.android$|^com\.google\.android\.apps\.bard$/, "ai_search"],
+];
+/** Webmail: et klik i en mail uden UTM. Tjekkes før søgemaskiner (mail.yahoo.com er ikke søgning). */
+const EMAIL_HOSTS = /(^|\.)(mail\.google\.com|outlook\.(live|office|office365)\.com|mail\.yahoo\.com|webmail\.[a-z.]+|mail\.[a-z0-9-]+\.(dk|com))$/;
+
 const PRICE_HOSTS: [RegExp, ChannelId][] = [
   [/(^|\.)pricerunner\.(dk|com|se|co\.uk|de)$/, "pricerunner"],
   [/(^|\.)(prisjagt|prisjakt|pricespy)\.(dk|nu|no|se|co\.uk|com)$/, "prisjagt"],
   [/(^|\.)vivino\.com$/, "vivino"],
+  [/(^|\.)(kelkoo|idealo|shopalike|pricespy)\.[a-z.]+$/, "other_price"],
 ];
-const SEARCH_HOSTS = /(^|\.)(google|bing|duckduckgo|yahoo|ecosia|startpage|qwant|yandex|baidu|brave|search\.brave)\.[a-z.]+$|(^|\.)search\.(yahoo|aol)\.[a-z.]+$/;
-const AI_HOSTS = /(^|\.)(chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|copilot\.microsoft\.com|claude\.ai|you\.com|phind\.com)$/;
+const SEARCH_HOSTS = /(^|\.)(google|bing|duckduckgo|yahoo|ecosia|startpage|qwant|yandex|baidu|brave|search\.brave|seznam|naver|ask|kagi)\.[a-z.]+$|(^|\.)search\.(yahoo|aol)\.[a-z.]+$|(^|\.)msn\.com$/;
+const AI_HOSTS = /(^|\.)(chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|bard\.google\.com|copilot\.microsoft\.com|copilot\.cloud\.microsoft|claude\.ai|you\.com|phind\.com|deepseek\.com|meta\.ai|grok\.com|chat\.mistral\.ai)$/;
 const SOCIAL_HOSTS = /(^|\.)(facebook\.com|fb\.com|fb\.me|instagram\.com|messenger\.com|threads\.(net|com)|t\.co|x\.com|twitter\.com|linkedin\.com|lnkd\.in|pinterest\.[a-z.]+|pin\.it|reddit\.com|youtube\.com|youtu\.be|tiktok\.com|snapchat\.com|bsky\.app)$/;
 
 const lc = (v?: string | null) => (v ?? "").trim().toLowerCase();
@@ -159,6 +185,8 @@ export function classify(t: TouchInput, ownHosts: string[] = []): Channel | null
     if (EMAIL_MEDIUM.test(med) || EMAIL_SOURCE.test(src)) return CHANNELS.email;
     // Shopifys Google & YouTube-app sætter disse på gratis produktvisninger. Et betalt klik har også gclid og er fanget ovenfor.
     if (med === "product_sync" && camp === "sag_organic") return CHANNELS.google_free;
+    // Et affiliate-netværk i utm_source er affiliate, uanset medium (fx Addrevenue uden egen klik-parameter).
+    for (const [re, id] of AFF_SOURCES) if (re.test(src)) return CHANNELS[id];
     if (AFF_MEDIUM.test(med)) return CHANNELS.aff_other;
     if (/pricerunner/.test(src)) return CHANNELS.pricerunner;
     if (/prisjagt|prisjakt|pricespy/.test(src)) return CHANNELS.prisjagt;
@@ -174,6 +202,8 @@ export function classify(t: TouchInput, ownHosts: string[] = []): Channel | null
   // 4. Henvisning. Checkout, betaling og egne sider er ikke en kilde.
   if (ref) {
     if (isExcludedReferrer(ref, ownHosts)) return null;
+    for (const [re, id] of APP_HOSTS) if (re.test(ref)) return CHANNELS[id];
+    if (EMAIL_HOSTS.test(ref)) return CHANNELS.email;
     for (const [re, id] of PRICE_HOSTS) if (re.test(ref)) return CHANNELS[id];
     if (AI_HOSTS.test(ref)) return CHANNELS.ai_search;
     if (SEARCH_HOSTS.test(ref)) return CHANNELS.organic_search;
@@ -181,6 +211,9 @@ export function classify(t: TouchInput, ownHosts: string[] = []): Channel | null
     return CHANNELS.referral;
   }
 
-  // 5. Ingen kilde.
+  // 5. Googles produktklik (srsltid) uden henvisning: organisk Google. Safari kan fjerne henvisningen, ikke parameteren.
+  if (clicks.has("srsltid")) return CHANNELS.organic_search;
+
+  // 6. Ingen kilde.
   return CHANNELS.direct;
 }

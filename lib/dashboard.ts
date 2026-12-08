@@ -11,7 +11,7 @@ export const CHANNEL_COLOR: Record<string, string> = {
   linkedin_ads: "#0a66c2", snapchat_ads: "#e0c600", x_ads: "#444b55", other_paid: "#9a6b3f",
   aff_partnerads: "#eda100", aff_adtraction: "#d98e00", aff_awin: "#f0b84a", aff_tradedoubler: "#c27c00", aff_heylink: "#ffb020", aff_other: "#b98a2e",
   pricerunner: "#e87ba4", prisjagt: "#d0628d", vivino: "#a8326e",
-  email: "#1baf7a", organic_search: "#008300", google_free: "#4fae3c", ai_search: "#5aa469", organic_social: "#7fb800",
+  email: "#1baf7a", organic_search: "#008300", google_free: "#4fae3c", aff_addrevenue: "#c9a227", aff_makeinfluence: "#d1789c", other_price: "#b05f8a", ai_search: "#5aa469", organic_social: "#7fb800",
   other_campaign: "#8a8f6e", referral: "#7d8fa0", direct: "#5b6b66", unknown: "#a3ada9",
 };
 
@@ -35,7 +35,7 @@ export interface DashOrder {
   net: number;
   test: boolean;
   methods: string[];
-  j: [string, number][]; // [kanal, tid i ms], allerede inden for vinduet og uden gentagelser i træk
+  j: ([string, number] | [string, number, 1])[]; // [kanal, tid i ms, 1 = fra Shopifys ordredata], inden for vinduet, uden gentagelser i træk
   days: number | null;
   /** Shopifys bud på rejsen; kun for ordrer uden kobling, og kun hvis Shopify kender en kilde. */
   sj?: [string, number][];
@@ -56,6 +56,8 @@ export interface DashData {
   prev: { orders: number; net: number; linked: number };
   recon: { checked: number; bad: string[]; lastChecked: string | null; note: string | null };
   consent: { sessions: number; visitors: number; sources: number };
+/** Ordrer fra andre salgskanaler end webshoppen (POS, abonnement, manuelle …). De har ingen klikrejse og er ikke med. */
+  otherSources: { label: string; orders: number }[];
   lookbackDays: number;
   generatedAt: string;
 }
@@ -93,7 +95,7 @@ export async function dashboardData(
   const from = new Date(Date.parse(fromDay + "T00:00:00Z") - offsetMin * 60_000);
   const prevFrom = new Date(from.getTime() - days * 86_400_000);
 
-  const [reports, prevRows, reconRows, consentRows, shops, sinceRows] = await Promise.all([
+  const [reports, prevRows, reconRows, consentRows, shops, sinceRows, otherRows] = await Promise.all([
     orderReports(db, shop, from, toDate, { includeTest }),
     db.query<{ orders: string; net: string | null; linked: string }>(
       `select count(*) as orders,
@@ -118,6 +120,7 @@ export async function dashboardData(
     ),
     allShops ? Promise.resolve(allShops.map((s) => ({ id: s.id, name: s.name, is_demo: !!s.is_demo }))) : listShops(db),
     db.query<{ since: Date | string | null }>("select min(occurred_at) as since from ks.touchpoints where shop_id = $1", [shop.id]),
+    otherSourceOrders(db, shop, from, toDate, includeTest),
   ]);
   const since = sinceRows[0]?.since ? new Date(sinceRows[0].since).getTime() : null;
 
@@ -134,7 +137,7 @@ export async function dashboardData(
       net: r.net_ex_vat,
       test: r.is_test,
       methods: r.link_methods,
-      j: r.journey.map((t) => [t.channel.id, t.at.getTime()] as [string, number]),
+      j: r.journey.map((t) => (t.via === "shopify" ? [t.channel.id, t.at.getTime(), 1] : [t.channel.id, t.at.getTime()]) as [string, number] | [string, number, 1]),
       days: r.days,
       ...(fallback ? { sj: r.shopify.map((t) => [t.channel.id, t.at.getTime()] as [string, number]) } : {}),
     };
@@ -180,6 +183,7 @@ export async function dashboardData(
       linked: Number(prevRows[0]?.linked ?? 0),
     },
     recon: { checked: checked.length, bad, lastChecked: lastChecked?.toISOString() ?? null, note: reconRows.find((r) => r.note)?.note ?? null },
+    otherSources: otherRows,
     consent: {
       sessions: Number(consentRows[0]?.sessions ?? 0),
       visitors: Number(consentRows[0]?.visitors ?? 0),
@@ -188,4 +192,26 @@ export async function dashboardData(
     lookbackDays: shop.lookback_days,
     generatedAt: new Date().toISOString(),
   };
+}
+
+const SOURCE_LABEL: Record<string, string> = {
+  pos: "POS-ordre", shopify_draft_order: "manuel ordre", subscription_contract: "abonnementsordre", shop: "ordre fra Shop-appen",
+  iphone: "ordre fra Shopify-appen", android: "ordre fra Shopify-appen", "": "ordre fra ukendt kanal",
+};
+/** Ordrer fra andre salgskanaler end shoppens webshop i perioden, grupperet efter kanal. */
+export async function otherSourceOrders(db: Db, shop: Shop, from: Date, to: Date, includeTest = false) {
+  const rows = await db.query<{ source: string | null; n: string }>(
+    `select source_name as source, count(*) as n from ks.orders
+     where shop_id = $1 and created_at >= $2 and created_at < $3 and cancelled_at is null and not giftcard_only
+       and not (coalesce(source_name, '') = any($4::text[])) and ($5 or not is_test)
+     group by source_name order by count(*) desc`,
+    [shop.id, from.toISOString(), to.toISOString(), shop.order_sources, includeTest],
+  );
+  const acc = new Map<string, number>();
+  for (const r of rows) {
+    const s = r.source ?? "";
+    const label = SOURCE_LABEL[s] ?? (/^\d+$/.test(s) ? "ordre fra en app" : "ordre fra " + s);
+    acc.set(label, (acc.get(label) ?? 0) + Number(r.n));
+  }
+  return [...acc].map(([label, orders]) => ({ label, orders }));
 }

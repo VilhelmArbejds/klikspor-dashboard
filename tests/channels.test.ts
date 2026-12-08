@@ -43,3 +43,37 @@ describe("kanalregler", () => {
     expect(ch({})).toBe("direct");
   });
 });
+
+describe("kanalregler 2026-12-08", () => {
+  const c = (t: Parameters<typeof classify>[0], own: string[] = ["shop.dk"]) => classify(t, own)?.id ?? null;
+  it("Android-apps: Gmail er e-mail, Google-appen er organisk søgning, sociale apps er organisk social", () => {
+    expect(c({ referrer_host: "com.google.android.gm" })).toBe("email");
+    expect(c({ referrer_host: "com.google.android.googlequicksearchbox" })).toBe("organic_search");
+    expect(c({ referrer_host: "com.instagram.android" })).toBe("organic_social");
+    expect(c({ referrer_host: "com.openai.chatgpt" })).toBe("ai_search");
+  });
+  it("webmail er e-mail, også mail.yahoo.com (ikke søgning)", () => {
+    expect(c({ referrer_host: "mail.google.com" })).toBe("email");
+    expect(c({ referrer_host: "outlook.live.com" })).toBe("email");
+    expect(c({ referrer_host: "mail.yahoo.com" })).toBe("email");
+    expect(c({ referrer_host: "search.yahoo.com" })).toBe("organic_search");
+  });
+  it("flere AI-assistenter og søgemaskiner", () => {
+    expect(c({ referrer_host: "chat.deepseek.com" })).toBe("ai_search");
+    expect(c({ referrer_host: "grok.com" })).toBe("ai_search");
+    expect(c({ referrer_host: "kagi.com" })).toBe("organic_search");
+  });
+  it("affiliate-netværk i utm_source og nye parametre", () => {
+    expect(c({ utm_source: "addrevenue.io", utm_medium: "affiliate" })).toBe("aff_addrevenue");
+    expect(c({ utm_source: "adtraction", utm_medium: "cpc" })).toBe("aff_adtraction");
+    expect(c({ aff_params: { _miid: "x1" } })).toBe("aff_makeinfluence");
+    expect(c({ aff_params: { irclickid: "x1" } })).toBe("aff_other");
+  });
+  it("srsltid uden henvisning er organisk Google; med gclid er det betalt", () => {
+    expect(c({ click_id_types: ["srsltid"] })).toBe("organic_search");
+    expect(c({ click_id_types: ["srsltid", "gclid"] })).toBe("google_ads");
+  });
+  it("andre prisportaler", () => {
+    expect(c({ referrer_host: "www.kelkoo.dk" })).toBe("other_price");
+  });
+});

@@ -13,6 +13,10 @@ export const MODEL_IDS = Object.keys(MODELS) as ModelId[];
 export interface JourneyTouch {
   channel: Channel;
   at: Date;
+  /** Kommer fra Shopifys ordredata (første besøg), ikke fra Klikspors pixel. */
+  via?: "shopify";
+  /** Sessionen startede inde på shoppen (fx samtykke givet på side 2); den egentlige kilde er ukendt for pixelen. */
+  internal?: boolean;
 }
 
 export interface Credit {

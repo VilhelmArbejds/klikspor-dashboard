@@ -3,19 +3,21 @@
  * PIXEL_TEMPLATE indsættes i Shopify → Indstillinger → Kundehændelser → Tilføj tilpasset pixel.
  * THEME_SNIPPET gemmes som snippets/klikspor-cart.liquid og indsættes med {% render 'klikspor-cart' %} før </body>.
  */
-export const PIXEL_TEMPLATE = `// Klikspor custom pixel v1 (2026-12-03)
+export const PIXEL_TEMPLATE = `// Klikspor custom pixel v2 (2026-12-08)
 // Indsættes i Shopify: Indstillinger → Kundehændelser → Tilføj tilpasset pixel ("Klikspor").
 // Kundens privatliv: Tilladelse = Påkrævet, Analyse + Markedsføring. Datasalg: "Data indsamlet kvalificerer ikke som datasalg".
 // Shopify indlæser først pixelen, når kunden har givet samtykke. Uden samtykke sættes ingen cookie og intet sendes.
+// v2: genforsøg ved netværksfejl, touch-id mod dubletter, Shopifys klient-id og kunde-id som ekstra nøgler.
 
 const KS_ENDPOINT = "__ENDPOINT__"; // fælles collector for alle shops
 const KS_SHOP_KEY = "__SHOP_KEY__";
 
 const VID = "_ks_vid";              // besøgs-id, 13 måneder (Safari forkorter til 7 dage / 24 timer)
 const SES = "_ks_s";                // session: <id>.<sidste kilde-signatur>, 30 min glidende
+const QUEUE = "_ks_q";              // ikke-afsendte kald (localStorage), højst 20 og 3 dage gamle
 const YEAR = 60 * 60 * 24 * 395;
 const HALF_HOUR = 60 * 30;
-const CAMPAIGN = /^(utm_(source|medium|campaign|content|term|id)|gclid|gbraid|wbraid|dclid|msclkid|fbclid|ttclid|li_fat_id|ScCid|epik|twclid|_kx|pacid|at_gd|awc|tduid|hltid)$/;
+const CAMPAIGN = /^(utm_(source|medium|campaign|content|term|id)|gclid|gbraid|wbraid|dclid|msclkid|fbclid|ttclid|li_fat_id|ScCid|epik|twclid|_kx|srsltid|pacid|at_gd|awc|tduid|hltid|_miid|irclickid)$/;
 
 function rid() {
   const b = new Uint8Array(16);
@@ -33,13 +35,61 @@ function consent() {
   };
 }
 
-function send(path, body) {
-  return fetch(KS_ENDPOINT + path, {
-    method: "POST",
-    headers: { "content-type": "text/plain" }, // undgår CORS-preflight
-    body: JSON.stringify(body),
-    keepalive: true,
-  }).catch(() => {});
+// Kunde-id, når kunden er logget ind (bruges til at binde besøg på flere enheder sammen; gemmes kun som hash).
+function customerId() {
+  try {
+    return (init.data && init.data.customer && init.data.customer.id) || undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
+
+async function post(path, body) {
+  try {
+    const r = await fetch(KS_ENDPOINT + path, {
+      method: "POST",
+      headers: { "content-type": "text/plain" }, // undgår CORS-preflight
+      body: JSON.stringify(body),
+      keepalive: true,
+    });
+    return r.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function loadQueue() {
+  try {
+    return JSON.parse((await browser.localStorage.getItem(QUEUE)) || "[]");
+  } catch (e) {
+    return [];
+  }
+}
+
+async function saveQueue(q) {
+  try {
+    if (q.length) await browser.localStorage.setItem(QUEUE, JSON.stringify(q.slice(-20)));
+    else await browser.localStorage.removeItem(QUEUE);
+  } catch (e) {}
+}
+
+// Sender; ved fejl gemmes kaldet og sendes igen ved næste sidevisning. Touch-id gør genforsøg ufarlige.
+async function send(path, body) {
+  if (await post(path, body)) return;
+  const q = await loadQueue();
+  q.push({ p: path, b: body, at: Date.now() });
+  await saveQueue(q);
+}
+
+async function flush() {
+  const q = await loadQueue();
+  if (!q.length) return;
+  const keep = [];
+  for (const it of q) {
+    if (Date.now() - it.at > 3 * 86400000) continue;
+    if (!(await post(it.p, it.b))) keep.push(it);
+  }
+  await saveQueue(keep);
 }
 
 async function cookie(name) {
@@ -83,6 +133,7 @@ function signature(href, referrer) {
 }
 
 let lastHref = "";
+let clientId;
 let queue = Promise.resolve();
 
 function onPage(href, referrer) {
@@ -103,27 +154,38 @@ function onPage(href, referrer) {
     await setCookie(SES, sid + "." + (sig || sig0 || ""), HALF_HOUR);
 
     if (isNew || changed) {
-      await send("/api/e", { k: KS_SHOP_KEY, v: vid, s: sid, ns: isNew, u: href, r: referrer || null, c: consent() });
+      await send("/api/e", {
+        k: KS_SHOP_KEY, v: vid, s: sid, ns: isNew, u: href, r: referrer || null, c: consent(),
+        t: rid(), ts: Date.now(), ci: clientId, cu: customerId(),
+      });
     }
+    await flush();
   });
   return queue;
 }
 
-// Siden, hvor pixelen blev indlæst (fx landingssiden, hvis kunden gav samtykke her).
-try {
-  const d = init.context.document;
-  onPage(d.location.href, d.referrer);
-} catch (e) {}
-
 analytics.subscribe("page_viewed", (event) => {
+  if (event.clientId) clientId = event.clientId;
   const d = event.context.document;
   onPage(d.location.href, d.referrer);
 });
 
+// Siden, hvor pixelen blev indlæst (fx landingssiden, hvis kunden gav samtykke her), hvis page_viewed ikke kommer.
+setTimeout(() => {
+  try {
+    const d = init.context.document;
+    onPage(d.location.href, d.referrer);
+  } catch (e) {}
+}, 400);
+
 analytics.subscribe("checkout_completed", async (event) => {
+  if (event.clientId) clientId = event.clientId;
   const order = event.data && event.data.checkout && event.data.checkout.order;
   const vid = await cookie(VID);
-  if (order && order.id && vid) await send("/api/o", { k: KS_SHOP_KEY, v: vid, o: String(order.id), c: consent() });
+  if (order && order.id && vid) {
+    const cu = (order.customer && order.customer.id) || customerId();
+    await send("/api/o", { k: KS_SHOP_KEY, v: vid, o: String(order.id), c: consent(), ci: clientId, cu: cu });
+  }
 });
 `;
 

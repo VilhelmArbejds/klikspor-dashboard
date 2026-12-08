@@ -1,5 +1,6 @@
 import type { Db } from "./db";
-import { AFFILIATE_PARAMS, CLICK_ID_PARAMS, classify } from "./channels";
+import { AFFILIATE_PARAMS, CLICK_ID_PARAMS, classify, isExcludedReferrer } from "./channels";
+import { ref } from "./identity";
 
 export interface Shop {
   id: string;
@@ -52,6 +53,10 @@ export interface TouchPayload {
   u: string; // sidens adresse
   r?: string | null; // document.referrer
   c?: Record<string, unknown>; // samtykke
+  t?: string; // touch-id (idempotens ved genforsøg)
+  ts?: number; // klientens tid i ms (bruges ved genforsøg)
+  ci?: string; // Shopifys klient-id
+  cu?: string; // Shopifys kunde-id (kun når kunden er logget ind)
 }
 
 export interface TouchRow {
@@ -66,6 +71,10 @@ export interface TouchRow {
   new_session: boolean;
   consent: Record<string, boolean>;
   is_test: boolean;
+  touch_id: string | null;
+  occurred_at: Date | null;
+  client_raw: string | null;
+  customer_raw: string | null;
 }
 
 /** Validerer og skærer payloaden ned til det, vi må og vil gemme. Returnerer null, hvis den skal afvises. */
@@ -104,7 +113,19 @@ export function parseTouch(p: TouchPayload): TouchRow | null {
     new_session: p.ns !== false,
     consent,
     is_test,
+    touch_id: ID.test(String(p.t ?? "")) ? String(p.t) : null,
+    occurred_at: clientTime(p.ts),
+    client_raw: p.ci ? String(p.ci).slice(0, 120) : null,
+    customer_raw: p.cu ? String(p.cu).slice(0, 120) : null,
   };
+}
+
+/** Klientens tid bruges kun, hvis den er plausibel (genforsøg op til 3 dage gamle). Ellers serverens tid. */
+function clientTime(ts: unknown): Date | null {
+  const n = Number(ts);
+  if (!Number.isFinite(n)) return null;
+  const now = Date.now();
+  return n > now - 3 * 86_400_000 && n < now + 5 * 60_000 ? new Date(n) : null;
 }
 
 /**
@@ -117,20 +138,27 @@ export async function recordTouch(db: Db, shop: Shop, t: TouchRow): Promise<"sto
     shop.own_hosts,
   );
   if (!t.new_session && (channel === null || channel.id === "direct")) return "skipped";
-  // Ny session fra betaling/egen side gemmes som direkte start (henvisningen ignoreres).
+  // Ny session fra betaling/egen side gemmes som direkte start (henvisningen ignoreres), men markeres som
+  // "startet inde på shoppen": typisk samtykke givet på side 2, hvor landingssidens kilde er ukendt for os.
   const referrer = channel === null ? null : t.referrer_host;
-  await db.query(
+  const internal = channel === null && !!t.referrer_host && isExcludedReferrer(t.referrer_host, shop.own_hosts);
+  const res = await db.query(
     `insert into ks.touchpoints
       (shop_id, visitor_id, session_id, landing_host, landing_path, utm_source, utm_medium, utm_campaign,
-       utm_content, utm_term, utm_id, click_id_types, aff_params, referrer_host, new_session, consent, is_test)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text::jsonb,$14,$15,$16::text::jsonb,$17)`,
+       utm_content, utm_term, utm_id, click_id_types, aff_params, referrer_host, new_session, consent, is_test,
+       touch_id, occurred_at, client_ref, customer_ref, internal_start)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text::jsonb,$14,$15,$16::text::jsonb,$17,$18,coalesce($19::timestamptz, now()),$20,$21,$22)
+     on conflict (shop_id, touch_id) where touch_id is not null do nothing
+     returning id`,
     [
       shop.id, t.visitor_id, t.session_id, t.landing_host, t.landing_path,
       t.utm.utm_source, t.utm.utm_medium, t.utm.utm_campaign, t.utm.utm_content, t.utm.utm_term, t.utm.utm_id,
       t.click_id_types, JSON.stringify(t.aff_params), referrer, t.new_session, JSON.stringify(t.consent), t.is_test,
+      t.touch_id, t.occurred_at?.toISOString() ?? null, ref("client", shop.id, t.client_raw), ref("customer", shop.id, t.customer_raw),
+      internal,
     ],
   );
-  return "stored";
+  return res.length ? "stored" : "skipped";
 }
 
 export interface LinkPayload {
@@ -138,6 +166,8 @@ export interface LinkPayload {
   v: string;
   o: string; // ordre-id, evt. som gid://shopify/Order/123
   c?: Record<string, unknown>;
+  ci?: string; // Shopifys klient-id
+  cu?: string; // Shopifys kunde-id fra ordren
 }
 
 export function normalizeOrderId(id: unknown): string | null {
@@ -152,14 +182,17 @@ export async function recordLink(
   visitorId: string,
   method: "pixel" | "cart_attribute",
   consent: Record<string, unknown> = {},
+  ids: { client?: unknown; customer?: unknown } = {},
 ): Promise<void> {
   if (!ID.test(visitorId)) return;
   const c: Record<string, boolean> = {};
   for (const [k, v] of Object.entries(consent)) if (typeof v === "boolean") c[k.slice(0, 40)] = v;
   await db.query(
-    `insert into ks.order_links (shop_id, order_id, visitor_id, method, consent)
-     values ($1,$2,$3,$4,$5::text::jsonb)
-     on conflict (shop_id, order_id, method) do update set visitor_id = excluded.visitor_id`,
-    [shop.id, orderId, visitorId, method, JSON.stringify(c)],
+    `insert into ks.order_links (shop_id, order_id, visitor_id, method, consent, client_ref, customer_ref)
+     values ($1,$2,$3,$4,$5::text::jsonb,$6,$7)
+     on conflict (shop_id, order_id, method) do update set visitor_id = excluded.visitor_id,
+       client_ref = coalesce(excluded.client_ref, ks.order_links.client_ref),
+       customer_ref = coalesce(excluded.customer_ref, ks.order_links.customer_ref)`,
+    [shop.id, orderId, visitorId, method, JSON.stringify(c), ref("client", shop.id, ids.client), ref("customer", shop.id, ids.customer)],
   );
 }
