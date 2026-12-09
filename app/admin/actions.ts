@@ -9,6 +9,7 @@ import { hasSecretKey } from "@/lib/secrets";
 import type { Shop } from "@/lib/collect";
 import { requireAdmin } from "@/lib/session";
 import { createLoginToken, createUser, disableUser, type Role } from "@/lib/auth";
+import { createShareLink, revokeShareLink } from "@/lib/share";
 
 export type AddState = { ok: true; result: AddShopResult } | { ok: false; error: string } | null;
 
@@ -79,5 +80,24 @@ export async function toggleUserAction(form: FormData): Promise<void> {
   const userId = String(form.get("userId") ?? "");
   if (userId === me.id) return; // man kan ikke deaktivere sig selv
   await disableUser(db(), userId, form.get("disable") === "1");
+  revalidatePath("/admin");
+}
+
+export type ShareState = { ok: true; link: string } | { ok: false; error: string } | null;
+
+/** Delelink med læseadgang til én shop i 30 dage. Linket vises kun én gang. */
+export async function createShareAction(_prev: ShareState, form: FormData): Promise<ShareState> {
+  const me = await requireAdmin();
+  const shopId = String(form.get("shopId") ?? "");
+  const [shop] = await db().query<{ id: string }>("select id from ks.shops where id = $1", [shopId]);
+  if (!shop) return { ok: false, error: "Ukendt shop." };
+  const token = await createShareLink(db(), shopId, me.id, 30, String(form.get("label") ?? ""));
+  revalidatePath("/admin");
+  return { ok: true, link: `${appUrl()}/del/${token}` };
+}
+
+export async function revokeShareAction(form: FormData): Promise<void> {
+  await requireAdmin();
+  await revokeShareLink(db(), String(form.get("hash") ?? ""));
   revalidatePath("/admin");
 }

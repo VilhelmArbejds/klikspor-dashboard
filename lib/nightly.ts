@@ -3,6 +3,7 @@ import type { Shop } from "./collect";
 import { credsForShop, syncOrders } from "./shopify";
 import { reconcile } from "./recon";
 import { logRun } from "./shopctx";
+import { rematchCommissions } from "./commissions";
 import { checkShop, saveHealth, type Issue } from "./health";
 import { sendAlert, type ShopChange } from "./alert";
 
@@ -30,6 +31,8 @@ export async function nightlyForShop(db: Db, shop: Shop, days = 60): Promise<Nig
       const res = await reconcile(db, shop, c, 35);
       return { message: res.diffs.length ? `Afvigelse: ${res.diffs.join(", ")}` : (res.note ?? "OK"), result: res };
     });
+    // Provisionsrækker uploadet før ordren kom ind, kobles nu.
+    await rematchCommissions(db, shop.id).catch(() => {});
     return { shop: shop.id, ok: true, orders, diffs: r.diffs, note: r.note ?? null };
   } catch (e) {
     return { shop: shop.id, ok: false, error: (e as Error).message.slice(0, 300) };

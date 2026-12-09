@@ -39,3 +39,7 @@
 .dash .status .kpis{margin-top:18px}
 .dash .status h2{margin:0 0 4px}
 .dash .status .head-l a[aria-current="true"]{font-weight:700}
+.dash .form select,.dash .form input[type=email]{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:9px 12px;font:inherit}
+.dash .form input[type=file]{font:inherit;color:var(--ink-2)}
+.dash .form input[type=file]::file-selector-button{border:1px solid var(--line);background:var(--surface-2);color:var(--ink);border-radius:999px;padding:6px 14px;margin-right:10px;font:inherit;cursor:pointer}
+.dash .form > .btn{align-self:flex-start}

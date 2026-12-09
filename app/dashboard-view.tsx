@@ -116,7 +116,9 @@ export interface DashUser {
   admin: boolean;
 }
 
-export default function DashboardView({ data, user, health = [] }: { data: DashData; user: DashUser; health?: Issue[] }) {
+export default function DashboardView({ data, user, health = [], share }: { data: DashData; user: DashUser; health?: Issue[]; share?: string }) {
+  /** Delt visning via delelink: ingen menu til admin/provision, ingen log ud og ingen CSV-eksport. */
+  const shared = !!share;
   const { channels: CH, orders: ALL, period } = data;
   const [model, setModel] = useState<ModelId>("last_non_direct");
   const [fill, setFill] = useState(true);
@@ -324,7 +326,7 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
   const toggleOrder = (id: string) => {
     setOpenId((cur) => (cur === id ? null : id));
     if (tls[id]) return;
-    const q = new URLSearchParams({ shop: data.shop.id, order: id, ...(data.includeTest ? { test: "1" } : {}) });
+    const q = new URLSearchParams({ shop: data.shop.id, order: id, ...(data.includeTest ? { test: "1" } : {}), ...(share ? { del: share } : {}) });
     fetch("/api/journey?" + q)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
       .then((t: OrderTimeline) => setTls((m) => ({ ...m, [id]: t })))
@@ -356,7 +358,8 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
             <a href="#rejser">Købsrejser</a>
             <a href="#samtykke">Samtykke</a>
             <a href="#ordrer">Ordrer</a>
-            {user.admin && <a href="/admin">Shops</a>}
+            {!shared && <a href={"/provision?" + new URLSearchParams({ shop: data.shop.id })}>Provision</a>}
+            {user.admin && !shared && <a href="/admin">Shops</a>}
           </nav>
           <label className="shop" style={data.shops.length < 2 ? { pointerEvents: "none" } : undefined}>
             <span className="av" aria-hidden="true">{initials}</span>
@@ -371,10 +374,14 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
               ))}
             </select>
           </label>
-          <form action={logoutAction} className="userbox">
-            <span className="small muted" title={user.email}>{user.name}</span>
-            <button type="submit" className="linkbtn">Log ud</button>
-          </form>
+          {shared ? (
+            <span className="userbox small muted">Delt visning · kun læseadgang</span>
+          ) : (
+            <form action={logoutAction} className="userbox">
+              <span className="small muted" title={user.email}>{user.name}</span>
+              <button type="submit" className="linkbtn">Log ud</button>
+            </form>
+          )}
         </div>
       </header>
 
@@ -396,10 +403,22 @@ export default function DashboardView({ data, user, health = [] }: { data: DashD
               {data.includeTest && <span className="tag warn">Testdata vises</span>}
             </div>
           </div>
-          <div className="seg" role="group" aria-label="Periode">
-            {[7, 30, 90].map((d) => (
-              <Link key={d} href={q({ dage: String(d) })} scroll={false} prefetch aria-current={d === period.days ? "true" : undefined}>{d} dage</Link>
-            ))}
+          <div className="head-r">
+            <div className="seg" role="group" aria-label="Periode">
+              {[7, 30, 90].map((d) => (
+                <Link key={d} href={q({ dage: String(d) })} scroll={false} prefetch aria-current={d === period.days ? "true" : undefined}>{d} dage</Link>
+              ))}
+            </div>
+            <div className="exports small">
+              {!shared && (() => {
+                const e = (kind: string) => "/api/export?" + new URLSearchParams({ shop: data.shop.id, dage: String(period.days), kind, ...(data.includeTest ? { test: "1" } : {}) });
+                return <>
+                  <a href={e("orders")} download>Ordrer (CSV)</a>
+                  <a href={e("channels")} download>Kanaler (CSV)</a>
+                </>;
+              })()}
+              <button type="button" className="linkbtn" onClick={() => window.print()}>Udskriv / PDF</button>
+            </div>
           </div>
         </div>
 

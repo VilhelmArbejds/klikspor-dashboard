@@ -262,3 +262,16 @@
   .dash .tlist .when{grid-column:2;grid-row:2;font-size:12px}
 }
 .dash .tlist .pill.tag{margin-left:8px;font-size:11px;font-weight:500;background:transparent;border:1px solid var(--line);color:var(--muted)}
+/* Eksport og udskrift */
+.dash .head-r{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.dash .exports{display:flex;gap:14px;align-items:center;color:var(--muted)}
+.dash .exports a,.dash .exports .linkbtn{color:var(--ink-2);text-decoration:underline;text-underline-offset:3px;font-size:13px}
+@media print{
+  @page{margin:12mm}
+  .dash{background:#fff !important;color:#111 !important}
+  .dash header.top,.dash .exports,.dash .modelbar,.dash .seg,.dash .health,.dash footer.foot,.dash .exp{display:none !important}
+  .dash .card,.dash .hero,.dash .kpi{background:#fff !important;border:1px solid #ccc !important;box-shadow:none !important;break-inside:avoid}
+  .dash *{color:#111 !important}
+  .dash .sub,.dash .muted,.dash .note{color:#555 !important}
+  .dash .wrap{max-width:none;padding:0}
+}

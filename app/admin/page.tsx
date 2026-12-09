@@ -13,6 +13,9 @@ import { requireAdmin } from "@/lib/session";
 import { logoutAction } from "../login/actions";
 import { checkShop, type Issue } from "@/lib/health";
 import { alertConfigured } from "@/lib/alert";
+import { listShareLinks } from "@/lib/share";
+import ShareForm from "./share-form";
+import { revokeShareAction } from "./actions";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -60,6 +63,7 @@ export default async function Admin() {
   );
   // Tåler, at migration 009 endnu ikke er kørt.
   const [notif] = await db().query<{ at: Date | null }>("select max(notified_at) as at from ks.shop_health").catch(() => [{ at: null }]);
+  const shares = await listShareLinks(db()).catch(() => []);
   const endpoint = appUrl();
   const envShop = process.env.SHOPIFY_SHOP ? normalizeShopDomain(process.env.SHOPIFY_SHOP) : null;
   const dt = new Intl.DateTimeFormat("da-DK", { timeZone: "Europe/Copenhagen", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -72,6 +76,7 @@ export default async function Admin() {
           <a className="brand" href="/">Klikspor</a>
           <nav className="main" aria-label="Hovedmenu">
             <a href="/">Dashboard</a>
+            <a href="/provision">Provision</a>
             <a href="/admin" aria-current="page">Shops</a>
             <a href="/status">Teknisk status</a>
           </nav>
@@ -141,6 +146,19 @@ export default async function Admin() {
                     <div><dt>Moms</dt><dd>{s.derive_vat ? "trækkes ud af Klikspor (25 %)" : "fra Shopify"}</dd></div>
                   </>}
                 </dl>
+                <details>
+                  <summary>Delelinks ({shares.filter((x) => x.shop_id === s.id).length})</summary>
+                  <p className="small muted">Læseadgang til dashboardet uden login, fx til ledelse, bureau eller revisor. Udløber efter 30 dage.</p>
+                  {shares.filter((x) => x.shop_id === s.id).map((x) => (
+                    <form key={x.token_hash} action={revokeShareAction} className="small" style={{ display: "flex", gap: 10, alignItems: "center", margin: "6px 0" }}>
+                      <input type="hidden" name="hash" value={x.token_hash} />
+                      <span><b>{x.label || "Uden navn"}</b> · oprettet {dt.format(new Date(x.created_at))} · udløber {dt.format(new Date(x.expires_at))}
+                        {x.last_used_at ? ` · sidst åbnet ${dt.format(new Date(x.last_used_at))}` : " · ikke åbnet endnu"}</span>
+                      <button type="submit" className="linkbtn">Træk tilbage</button>
+                    </form>
+                  ))}
+                  <ShareForm shopId={s.id} />
+                </details>
                 {!s.is_demo && (
                   <details>
                     <summary>Installation: pixel og theme-snippet</summary>

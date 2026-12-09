@@ -15,6 +15,7 @@ export interface OrderReport {
   days: number | null;
   credits: Record<ModelId, Credit[]>;
   shopify_journey: unknown;
+  discount_codes: string[];
   /** Rejsen ifølge Shopify (første og sidste besøg). Bruges kun som reserve for ordrer uden kobling. */
   shopify: JourneyTouch[];
 }
@@ -97,6 +98,7 @@ interface OrderRow {
   net: string | number;
   is_test: boolean;
   shopify_journey: unknown;
+  discount_codes: string[] | null;
 }
 interface LinkRow {
   order_id: string;
@@ -156,7 +158,7 @@ export async function orderReports(
   const earliest = new Date(from.getTime() - shop.lookback_days * 86_400_000);
   const [res] = await db.query<{ orders: OrderRow[] | string; links: LinkRow[] | string; visitors: VisitorRow[] | string; touches: TouchRow[] | string }>(
     `with o as (
-       select o.order_id, o.order_name, o.created_at, o.is_test, o.shopify_journey,
+       select o.order_id, o.order_name, o.created_at, o.is_test, o.shopify_journey, o.discount_codes,
               (o.gross_ex_vat - o.discounts_ex_vat - coalesce((
                 -- Returnerede varer (også ventende) + penge refunderet uden varer. Positive udligninger ignoreres.
                 select sum(r.returns_ex_vat + greatest(0, -r.adjustments_amount)
@@ -193,13 +195,14 @@ export async function orderReports(
   const touches = parse(res.touches);
   const byVisitor = new Map<string, JourneyTouch[]>();
   for (const t of touches) {
+    const aff = (typeof t.aff_params === "string" ? JSON.parse(t.aff_params) : t.aff_params) ?? {};
     const channel: Channel | null = classify(
       {
         utm_source: t.utm_source,
         utm_medium: t.utm_medium,
         utm_campaign: t.utm_campaign,
         click_id_types: t.click_id_types,
-        aff_params: typeof t.aff_params === "string" ? JSON.parse(t.aff_params) : t.aff_params,
+        aff_params: aff,
         referrer_host: t.referrer_host,
       },
       shop.own_hosts,
@@ -233,6 +236,7 @@ export async function orderReports(
       credits,
       shopify_journey: o.shopify_journey,
       shopify: sj,
+      discount_codes: o.discount_codes ?? [],
     };
   });
 }

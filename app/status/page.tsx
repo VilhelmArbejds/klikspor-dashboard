@@ -88,6 +88,7 @@ export default async function Status({ searchParams }: { searchParams: Promise<R
           <a className="brand" href="/">Klikspor</a>
           <nav className="main" aria-label="Hovedmenu">
             <a href={"/?" + new URLSearchParams({ shop: shop.id })}>Dashboard</a>
+            <a href={"/provision?" + new URLSearchParams({ shop: shop.id })}>Provision</a>
             <a href="/admin">Shops</a>
             <a href="/status" aria-current="page">Teknisk status</a>
           </nav>

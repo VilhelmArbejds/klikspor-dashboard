@@ -74,16 +74,10 @@ export async function listShops(db: Db) {
  * Alt, dashboardet viser for én shop og én periode, i én serialiserbar pakke.
  * Fordelingen pr. model er regnet på serveren; klienten summerer kun.
  */
-export async function dashboardData(
-  db: Db,
-  shop: Shop & { name: string; is_demo?: boolean; derive_vat?: boolean },
-  days: number,
-  includeTest: boolean,
-  allShops?: { id: string; name: string; is_demo?: boolean }[],
-): Promise<DashData> {
-  const tz = shop.timezone;
+/** Perioden: de seneste `days` dage fra midnat lokal tid, til nu. Bruges af dashboard og eksport. */
+export function periodRange(tz: string, days: number) {
   const today = dayIn(new Date(), tz);
-  const toDate = new Date(Date.now() + 60_000);
+  const to = new Date(Date.now() + 60_000);
   const fromDay = new Date(Date.parse(today + "T00:00:00Z") - (days - 1) * 86_400_000).toISOString().slice(0, 10);
   // Periodestart = midnat lokal tid. Forskydning findes ud fra tidszonens offset den dag.
   const offsetMin = (() => {
@@ -93,6 +87,18 @@ export async function dashboardData(
     return Math.round((local.getTime() - utc.getTime()) / 60_000);
   })();
   const from = new Date(Date.parse(fromDay + "T00:00:00Z") - offsetMin * 60_000);
+  return { from, to, fromDay, today };
+}
+
+export async function dashboardData(
+  db: Db,
+  shop: Shop & { name: string; is_demo?: boolean; derive_vat?: boolean },
+  days: number,
+  includeTest: boolean,
+  allShops?: { id: string; name: string; is_demo?: boolean }[],
+): Promise<DashData> {
+  const tz = shop.timezone;
+  const { from, to: toDate, fromDay, today } = periodRange(tz, days);
   const prevFrom = new Date(from.getTime() - days * 86_400_000);
 
   const [reports, prevRows, reconRows, consentRows, shops, sinceRows, otherRows] = await Promise.all([

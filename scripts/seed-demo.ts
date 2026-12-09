@@ -24,6 +24,8 @@ const R = rng(20261203);
 /** Egen talrække til Shopifys bud, så de øvrige demodata er uændrede. */
 const R2 = rng(4242);
 const R3 = rng(777);
+/** Egen talrække til demo-provision, så resten af demoen er uændret. */
+const R4 = rng(31337);
 /** Sådan ser Shopify-besøget ud for en ordre, Klikspor ikke kunne koble (kunden afviste cookies). */
 const SHOPIFY_VISIT: Record<string, Record<string, unknown>> = {
   meta: { utm: { source: "facebook", medium: "paid_social", campaign: "vinter" }, click_ids: ["fbclid"] },
@@ -76,7 +78,7 @@ try {
      on conflict (id) do update set name = excluded.name, is_demo = true`,
     [SHOP],
   );
-  for (const t of ["order_links", "refunds", "orders", "touchpoints", "recon_daily", "sync_runs"]) {
+  for (const t of ["commissions", "commission_uploads", "order_links", "refunds", "orders", "touchpoints", "recon_daily", "sync_runs"]) {
     await db.query(`delete from ks.${t} where shop_id = $1`, [SHOP]);
   }
 
@@ -89,6 +91,7 @@ try {
 
   const touches: Touch[] = [];
   const orders: Record<string, unknown>[] = [];
+  const claims: { network: string; ref: string; commission: number; status: string; at: string; partner: string }[] = [];
   const links: Record<string, unknown>[] = [];
   let oid = 900_000;
 
@@ -141,6 +144,16 @@ try {
           click_id_types: l.click_id_types ?? [], aff_params: l.aff_params ?? {}, referrer_host: l.referrer_host ?? null,
         });
       });
+      // Demo-provision: Partner-ads kræver provision, når de var med i rejsen. Adtraction (kuponsite) kræver også
+      // nogle gange samme ordre. Afslutter et affiliate-klik rejsen, er der ofte brugt en rabatkode.
+      if (chain.includes("aff") || R4() < 0.03) {
+        const age = (Date.now() - at.getTime()) / 86_400_000;
+        const st = () => (age > 40 ? (R4() < 0.9 ? "godkendt" : "afvist") : "afventer");
+        if (chain.includes("aff")) claims.push({ network: "partnerads", ref: id, commission: Math.round(value * 0.08), status: st(), at: at.toISOString(), partner: ["Kuponjagt.dk", "Madbloggen", "Tilbudsavisen", "Kaffe-nørden"][Math.floor(R4() * 4)] });
+        if (chain.includes("aff") ? R4() < 0.25 : true) claims.push({ network: "adtraction", ref: id, commission: Math.round(value * 0.07), status: st(), at: at.toISOString(), partner: "Rabatkoder.nu" });
+        if (chain.at(-1) === "aff" && chain.length > 1 && R4() < 0.7) orders.at(-1)!.discount_codes = ["KAFFE15"];
+        if (R4() < 0.04) orders.at(-1)!.cancelled_at = new Date(at.getTime() + 2 * 86_400_000).toISOString();
+      }
       const both = R() < 0.9;
       links.push({ shop_id: SHOP, order_id: id, visitor_id: vid, method: R() < 0.5 || both ? "pixel" : "cart_attribute" });
       if (both) links.push({ shop_id: SHOP, order_id: id, visitor_id: vid, method: "cart_attribute" });
@@ -151,9 +164,23 @@ try {
   orders.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
   orders.forEach((o, i) => { o.order_name = "#" + (17_240 + i); });
   await insertJson(db, "ks.orders",
-    "shop_id, order_id, order_name, created_at, source_name, currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat, shopify_journey",
-    "shop_id text, order_id text, order_name text, created_at timestamptz, source_name text, currency text, taxes_included boolean, gross_ex_vat numeric, discounts_ex_vat numeric, shipping_ex_vat numeric, total_incl_vat numeric, shopify_journey jsonb",
-    orders);
+    "shop_id, order_id, order_name, created_at, source_name, currency, taxes_included, gross_ex_vat, discounts_ex_vat, shipping_ex_vat, total_incl_vat, shopify_journey, discount_codes, cancelled_at",
+    "shop_id text, order_id text, order_name text, created_at timestamptz, source_name text, currency text, taxes_included boolean, gross_ex_vat numeric, discounts_ex_vat numeric, shipping_ex_vat numeric, total_incl_vat numeric, shopify_journey jsonb, discount_codes text[], cancelled_at timestamptz",
+    orders.map((o) => ({ discount_codes: [], cancelled_at: null, ...o })));
+  // Demo-uploads fra to netværk + et par ordre-id'er, som shoppen ikke kender.
+  for (const network of ["partnerads", "adtraction"]) {
+    const rows = claims.filter((c) => c.network === network);
+    if (network === "adtraction") for (let k = 0; k < 6; k++) rows.push({ network, ref: "AT-" + (5000 + k), commission: 35 + k * 4, status: "afventer", at: new Date(Date.now() - k * 5 * 86_400_000).toISOString(), partner: "Rabatkoder.nu" });
+    const [u] = await db.query<{ id: string }>(
+      "insert into ks.commission_uploads (shop_id, network, filename, rows, matched) values ($1, $2, $3, $4, 0) returning id",
+      [SHOP, network, network + "-eksport.csv", rows.length],
+    );
+    await insertJson(db, "ks.commissions",
+      "shop_id, network, order_ref, order_id, claimed_at, commission, status, partner, upload_id",
+      "shop_id text, network text, order_ref text, order_id text, claimed_at timestamptz, commission numeric, status text, partner text, upload_id bigint",
+      rows.map((c) => ({ shop_id: SHOP, network, order_ref: c.ref, order_id: c.ref.startsWith("AT-") ? null : c.ref, claimed_at: c.at, commission: c.commission, status: c.status, partner: c.partner, upload_id: Number(u.id) })));
+    await db.query("update ks.commission_uploads set matched = (select count(*) from ks.commissions where upload_id = $1 and order_id is not null) where id = $1", [Number(u.id)]);
+  }
   await insertJson(db, "ks.touchpoints",
     "shop_id, visitor_id, session_id, occurred_at, landing_host, landing_path, utm_source, utm_medium, utm_campaign, click_id_types, aff_params, referrer_host, new_session, consent",
     "shop_id text, visitor_id text, session_id text, occurred_at timestamptz, landing_host text, landing_path text, utm_source text, utm_medium text, utm_campaign text, click_id_types text[], aff_params jsonb, referrer_host text, new_session boolean, consent jsonb",
