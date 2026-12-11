@@ -132,13 +132,16 @@ try {
       const vid = hex(32);
       let back = R() < 0.7 ? 0 : -Math.log(R()) * 0.8;
       // Tid fra sidste besøg til køb: typisk 5-25 min (egen talrække, så resten af demoen er uændret).
-      const session = Math.min(90, 2 + -Math.log(R3()) * 14) * 60_000;
+      let session = Math.min(90, 2 + -Math.log(R3()) * 14) * 60_000;
+      // Rabatkodeside sidst i rejsen: klikket kommer typisk lige før checkout (1-3 min).
+      const coupon = chain.at(-1) === "aff" && chain.length > 1 && R4() < 0.7;
+      if (coupon && R4() < 0.8) session = (1 + R4() * 1.9) * 60_000;
       const times: number[] = [];
       for (let t = chain.length - 1; t >= 0; t--) { times.unshift(at.getTime() - back * 86_400_000 - (t === chain.length - 1 ? session : 0)); back += -Math.log(R()) * 2.2 + (R() < 0.5 ? 0 : 1); }
       chain.forEach((c, j) => {
         const l = LANDING[c]();
         touches.push({
-          visitor_id: vid, session_id: hex(32), occurred_at: new Date(Math.min(times[j], at.getTime() - 60_000)).toISOString(),
+          visitor_id: vid, session_id: hex(32), occurred_at: new Date(Math.min(times[j], at.getTime() - 45_000)).toISOString(),
           landing_path: R() < 0.5 ? "/" : "/products/kaffe-" + Math.floor(R() * 30),
           utm_source: l.utm_source ?? null, utm_medium: l.utm_medium ?? null, utm_campaign: l.utm_campaign ?? null,
           click_id_types: l.click_id_types ?? [], aff_params: l.aff_params ?? {}, referrer_host: l.referrer_host ?? null,
@@ -151,7 +154,7 @@ try {
         const st = () => (age > 40 ? (R4() < 0.9 ? "godkendt" : "afvist") : "afventer");
         if (chain.includes("aff")) claims.push({ network: "partnerads", ref: id, commission: Math.round(value * 0.08), status: st(), at: at.toISOString(), partner: ["Kuponjagt.dk", "Madbloggen", "Tilbudsavisen", "Kaffe-nørden"][Math.floor(R4() * 4)] });
         if (chain.includes("aff") ? R4() < 0.25 : true) claims.push({ network: "adtraction", ref: id, commission: Math.round(value * 0.07), status: st(), at: at.toISOString(), partner: "Rabatkoder.nu" });
-        if (chain.at(-1) === "aff" && chain.length > 1 && R4() < 0.7) orders.at(-1)!.discount_codes = ["KAFFE15"];
+        if (coupon) orders.at(-1)!.discount_codes = ["KAFFE15"];
         if (R4() < 0.04) orders.at(-1)!.cancelled_at = new Date(at.getTime() + 2 * 86_400_000).toISOString();
       }
       const both = R() < 0.9;

@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { LAST_MINUTE_MIN } from "@/lib/overlap-const";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { DashData, DashOrder } from "@/lib/dashboard";
@@ -862,10 +863,10 @@ export default function DashboardView({ data, user, health = [], share }: { data
         <section className="card" id="overtaget" aria-labelledby="lm-h">
           <div className="card-h">
             <div>
-              <h2 id="lm-h">Affiliate-klik lige før købet</h2>
+              <h2 id="lm-h">Potentielle affiliate-klik lige før købet</h2>
               <span className="sub small">
-                Ordrer, hvor kunden kom via en anden kanal, og et affiliate-klik kom højst 30 minutter før købet. Typisk rabatkode- og
-                kuponsider, der overtager et salg, som allerede var på vej. Kun ordrer med fuldt spor. Klik på en ordre for at se tidslinjen.
+                Ordrer, hvor kunden kom via en anden kanal, og et affiliate-klik kom højst {LAST_MINUTE_MIN} minutter før købet. Det tyder på
+                rabatkode- og kuponsider, der overtager et salg, som allerede var på vej, men det er ikke bevis. Kun ordrer med fuldt spor. Klik på en ordre for at se tidslinjen.
               </span>
             </div>
           </div>
@@ -901,7 +902,7 @@ export default function DashboardView({ data, user, health = [], share }: { data
                             <td className="r">{kr(x.order.net)}</td>
                             <td><span className="dot" style={{ background: col(x.startedVia) }} aria-hidden="true" /> {nm(x.startedVia)}</td>
                             <td><span className="dot" style={{ background: col(x.channel) }} aria-hidden="true" /> {nm(x.channel)}</td>
-                            <td className="r">{x.minutesBefore} min</td>
+                            <td className="r">{x.minutesBefore < 1 ? "under 1 min" : x.minutesBefore + " min"}</td>
                             <td>{x.codes.length ? x.codes.join(", ") : <span className="muted">–</span>}</td>
                             {lm.withCommissionData && <td className="r">{x.commission === null ? <span className="muted">–</span> : kr(x.commission)}</td>}
                           </tr>

@@ -46,9 +46,9 @@ describe("overlap-rapport", () => {
     // 1002: kunden kom sidst via Meta; Partner-ads kræver alligevel provision.
     await touch("visitor0002", 29, "utm_source, utm_medium", ["facebook", "paid_social"]);
     await recordLink(db, shop, "1002", "visitor0002", "pixel");
-    // 1003: Google Ads to dage før, Partner-ads-klik 5 min før købet med rabatkode.
+    // 1003: Google Ads to dage før, Partner-ads-klik 2 min før købet med rabatkode.
     await touch("visitor0003", 68, "click_id_types", [["gclid"]]);
-    await touch("visitor0003", 20 + 5 / 60, "aff_params", [JSON.stringify({ pacid: "77" })]);
+    await touch("visitor0003", 20 + 2 / 60, "aff_params", [JSON.stringify({ pacid: "77" })]);
     await recordLink(db, shop, "1003", "visitor0003", "pixel");
     const csvPA = "Ordre-ID;Provision;Status\n#1001;50;Godkendt\n1002;40;Afventer\n1003;30;Godkendt\n1004;20;Afventer\n9999;15;Afventer\n1005;12;Afventer\n";
     const csvAT = "Order Ref,Commission,Status\n1001,60,Approved\n";
@@ -65,7 +65,7 @@ describe("overlap-rapport", () => {
     expect(rep.unmatched.map((x) => x.order_ref).sort()).toEqual(["1005", "9999"]);
     expect(rep.totals).toMatchObject({ overpaid: 50, refunded: 20, otherLast: 40, unmatched: 2 });
     expect(rep.lastMinute.map((x) => [x.order.order_name, x.channel, x.startedVia, x.minutesBefore, x.codes, x.commission]))
-      .toEqual([["#1003", "aff_partnerads", "google_ads", 5, ["KUPON10"], 30]]);
+      .toEqual([["#1003", "aff_partnerads", "google_ads", 2, ["KUPON10"], 30]]);
   });
 
   it("dashboardet viser samme affiliate-klik lige før købet med provision", async () => {

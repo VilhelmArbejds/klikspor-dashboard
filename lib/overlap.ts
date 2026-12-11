@@ -26,15 +26,16 @@ export interface OverlapReport {
   lastMinuteByChannel: { channel: string; orders: number; net: number; commission: number }[];
 }
 
-export const LAST_MINUTE_MIN = 30;
+import { LAST_MINUTE_MIN } from "./overlap-const";
+export { LAST_MINUTE_MIN };
 const LAST_MINUTE = LAST_MINUTE_MIN * 60_000;
 
 export type LastMinute = OverlapReport["lastMinute"][number];
 export type LastMinuteByChannel = OverlapReport["lastMinuteByChannel"][number];
 
 /**
- * Parasitisk attribution: rejsen startede via en anden (ikke-direkte, ikke-affiliate) kanal mere end 30 min før købet,
- * og det sidste besøg var et affiliate-klik højst 30 min før købet. Kun ordrer med Klikspors eget spor.
+ * Potentiel parasitisk attribution: rejsen startede via en anden (ikke-direkte, ikke-affiliate) kanal mere end 3 min før
+ * købet, og det sidste besøg var et affiliate-klik højst 3 min før købet (typisk en rabatkodeside lige før checkout). Kun ordrer med Klikspors eget spor.
  */
 export function lastMinuteFrom(reports: OrderReport[], commissionByOrder: Map<string, number> = new Map()): { rows: LastMinute[]; byChannel: LastMinuteByChannel[] } {
   const rows: LastMinute[] = [];

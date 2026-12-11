@@ -61,7 +61,7 @@ export interface DashData {
   otherSources: { label: string; orders: number }[];
   lookbackDays: number;
   generatedAt: string;
-  /** Parasitisk attribution: affiliate-klik højst 30 min før købet efter en rejse, der startede via en anden kanal. */
+  /** Parasitisk attribution: affiliate-klik højst 3 min før købet efter en rejse, der startede via en anden kanal. */
   lastMinute: { rows: LastMinute[]; byChannel: LastMinuteByChannel[]; withCommissionData: boolean };
 }
 

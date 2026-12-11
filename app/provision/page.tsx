@@ -102,7 +102,7 @@ export default async function ProvisionPage({ searchParams }: { searchParams: Pr
         )}
 
         <p className="small muted" style={{ marginTop: 18 }}>
-          Affiliate-klik lige før købet (rabatkode- og kuponsider, der overtager et salg) vises nu nederst på{" "}
+          Potentielle affiliate-klik lige før købet (rabatkode- og kuponsider, der overtager et salg) vises nu nederst på{" "}
           <a href={"/?" + new URLSearchParams({ shop: shop.id, dage: String(Math.min(days, 90)) }) + "#overtaget"}>dashboardet</a>. Det kræver ingen upload.
         </p>
 
