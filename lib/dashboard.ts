@@ -4,6 +4,7 @@ import { CHANNELS, type ChannelGroup } from "./channels";
 import { MODELS, MODEL_IDS, type ModelId } from "./attribution";
 import { orderReports } from "./report";
 import { RECON_TOLERANCE } from "./recon";
+import { lastMinuteFrom, commissionByOrder, type LastMinute, type LastMinuteByChannel } from "./overlap";
 
 /** Farver pr. kanal (lyse og mørke varianter styres i CSS via --c-<id>). */
 export const CHANNEL_COLOR: Record<string, string> = {
@@ -60,6 +61,8 @@ export interface DashData {
   otherSources: { label: string; orders: number }[];
   lookbackDays: number;
   generatedAt: string;
+  /** Parasitisk attribution: affiliate-klik højst 30 min før købet efter en rejse, der startede via en anden kanal. */
+  lastMinute: { rows: LastMinute[]; byChannel: LastMinuteByChannel[]; withCommissionData: boolean };
 }
 
 const dayIn = (d: Date, tz: string) => d.toLocaleDateString("sv-SE", { timeZone: tz });
@@ -101,7 +104,7 @@ export async function dashboardData(
   const { from, to: toDate, fromDay, today } = periodRange(tz, days);
   const prevFrom = new Date(from.getTime() - days * 86_400_000);
 
-  const [reports, prevRows, reconRows, consentRows, shops, sinceRows, otherRows] = await Promise.all([
+  const [reports, prevRows, reconRows, consentRows, shops, sinceRows, otherRows, cbo] = await Promise.all([
     orderReports(db, shop, from, toDate, { includeTest }),
     db.query<{ orders: string; net: string | null; linked: string }>(
       `select count(*) as orders,
@@ -127,7 +130,9 @@ export async function dashboardData(
     allShops ? Promise.resolve(allShops.map((s) => ({ id: s.id, name: s.name, is_demo: !!s.is_demo }))) : listShops(db),
     db.query<{ since: Date | string | null }>("select min(occurred_at) as since from ks.touchpoints where shop_id = $1", [shop.id]),
     otherSourceOrders(db, shop, from, toDate, includeTest),
+    commissionByOrder(db, shop.id),
   ]);
+  const lm = lastMinuteFrom(reports, cbo);
   const since = sinceRows[0]?.since ? new Date(sinceRows[0].since).getTime() : null;
 
   const used = new Set<string>(["unknown", "direct"]);
@@ -197,6 +202,7 @@ export async function dashboardData(
     },
     lookbackDays: shop.lookback_days,
     generatedAt: new Date().toISOString(),
+    lastMinute: { ...lm, withCommissionData: cbo.size > 0 },
   };
 }
 

@@ -101,42 +101,11 @@ export default async function ProvisionPage({ searchParams }: { searchParams: Pr
           </p>
         )}
 
-        <section className="card">
-          <h2>Affiliate-klik lige før købet</h2>
-          <p className="sub" style={{ marginTop: 0 }}>
-            Ordrer, hvor rejsen startede via en anden kanal, og et affiliate-klik kom højst 30 minutter før købet. Det er typisk
-            rabatkode- og kuponsider, der overtager et salg, som allerede var på vej. Kræver ikke upload.
-          </p>
-          {rep.lastMinute.length === 0 ? (
-            <p className="muted small">Ingen i perioden.</p>
-          ) : (
-            <>
-              <p className="small">
-                {rep.lastMinuteByChannel.map((x) => `${ch(x.channel)}: ${x.orders} ordrer for ${kr(x.net)}${x.commission ? ` (provision ${kr(x.commission)})` : ""}`).join(" · ")}
-              </p>
-              <div className="tbox">
-                <table>
-                  <thead><tr><th>Ordre</th><th>Tid</th><th className="r">Beløb</th><th>Rejsen startede via</th><th>Affiliate</th><th className="r">Klik før køb</th><th>Rabatkode</th><th className="r">Provision</th></tr></thead>
-                  <tbody>
-                    {rep.lastMinute.slice(0, LIMIT).map((x) => (
-                      <tr key={x.order.order_id}>
-                        <td><b>{x.order.order_name}</b></td>
-                        <td className="muted">{dtt.format(new Date(x.order.created_at))}</td>
-                        <td className="r num">{kr(x.order.net)}</td>
-                        <td>{ch(x.startedVia)}</td>
-                        <td>{ch(x.channel)}</td>
-                        <td className="r num">{x.minutesBefore} min</td>
-                        <td>{x.codes.length ? x.codes.join(", ") : <span className="muted">–</span>}</td>
-                        <td className="r num">{x.commission === null ? <span className="muted">–</span> : kr(x.commission)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <More n={rep.lastMinute.length} href={csvHref} />
-            </>
-          )}
-        </section>
+        <p className="small muted" style={{ marginTop: 18 }}>
+          Affiliate-klik lige før købet (rabatkode- og kuponsider, der overtager et salg) vises nu nederst på{" "}
+          <a href={"/?" + new URLSearchParams({ shop: shop.id, dage: String(Math.min(days, 90)) }) + "#overtaget"}>dashboardet</a>. Det kræver ingen upload.
+        </p>
+
 
         {rep.hasUploads && (
           <>

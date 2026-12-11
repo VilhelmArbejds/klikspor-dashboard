@@ -323,8 +323,11 @@ export default function DashboardView({ data, user, health = [], share }: { data
   /* ---------- Tidslinje pr. ordre (hentes, når rækken foldes ud) ---------- */
   const [openId, setOpenId] = useState<string | null>(null);
   const [tls, setTls] = useState<Record<string, OrderTimeline | "fejl">>({});
-  const toggleOrder = (id: string) => {
-    setOpenId((cur) => (cur === id ? null : id));
+  const [lmOpen, setLmOpen] = useState<string | null>(null);
+  const [lmAll, setLmAll] = useState(false);
+  const toggleLm = (id: string) => { setLmOpen((cur) => (cur === id ? null : id)); loadTl(id); };
+  const toggleOrder = (id: string) => { setOpenId((cur) => (cur === id ? null : id)); loadTl(id); };
+  const loadTl = (id: string) => {
     if (tls[id]) return;
     const q = new URLSearchParams({ shop: data.shop.id, order: id, ...(data.includeTest ? { test: "1" } : {}), ...(share ? { del: share } : {}) });
     fetch("/api/journey?" + q)
@@ -853,6 +856,82 @@ export default function DashboardView({ data, user, health = [], share }: { data
               )}
             </table>
           </div>
+        </section>
+
+        {/* Parasitisk attribution */}
+        <section className="card" id="overtaget" aria-labelledby="lm-h">
+          <div className="card-h">
+            <div>
+              <h2 id="lm-h">Affiliate-klik lige før købet</h2>
+              <span className="sub small">
+                Ordrer, hvor kunden kom via en anden kanal, og et affiliate-klik kom højst 30 minutter før købet. Typisk rabatkode- og
+                kuponsider, der overtager et salg, som allerede var på vej. Kun ordrer med fuldt spor. Klik på en ordre for at se tidslinjen.
+              </span>
+            </div>
+          </div>
+          {(() => {
+            const lm = data.lastMinute;
+            const rowsLm = lmAll ? lm.rows : lm.rows.slice(0, 12);
+            const total = lm.byChannel.reduce((s, x) => s + x.net, 0);
+            const totalCom = lm.byChannel.reduce((s, x) => s + x.commission, 0);
+            if (!lm.rows.length) return <p className="muted small">Ingen i perioden.</p>;
+            return <>
+              <p className="small" style={{ margin: "0 0 10px" }}>
+                <b>{lm.rows.length} {lm.rows.length === 1 ? "ordre" : "ordrer"} for {kr(total)}</b>
+                {lm.withCommissionData && totalCom > 0 ? <> · provision {kr(totalCom)}</> : null}
+                {" · "}{lm.byChannel.map((x) => `${nm(x.channel)} ${x.orders}`).join(", ")}
+              </p>
+              <div className="tbox">
+                <table className="num">
+                  <thead><tr><th>Ordre</th><th>Tid</th><th className="r">Beløb</th><th>Kunden kom via</th><th>Affiliate</th><th className="r">Klik før køb</th><th>Rabatkode</th>{lm.withCommissionData && <th className="r">Provision</th>}</tr></thead>
+                  <tbody>
+                    {rowsLm.map((x) => {
+                      const o = data.orders.find((d) => d.id === x.order.order_id);
+                      const isOpen = lmOpen === x.order.order_id;
+                      const cols = lm.withCommissionData ? 8 : 7;
+                      return (
+                        <Fragment key={x.order.order_id}>
+                          <tr className={"orow" + (isOpen ? " open" : "")} onClick={() => o && toggleLm(x.order.order_id)}>
+                            <td>
+                              {o && <button type="button" className="exp" aria-expanded={isOpen} aria-label={(isOpen ? "Skjul" : "Vis") + " tidslinje for " + x.order.order_name}
+                                onClick={(e) => { e.stopPropagation(); toggleLm(x.order.order_id); }}>{isOpen ? "▾" : "▸"}</button>}
+                              <b>{x.order.order_name}</b>
+                            </td>
+                            <td className="muted">{dfO.format(new Date(x.order.created_at))}</td>
+                            <td className="r">{kr(x.order.net)}</td>
+                            <td><span className="dot" style={{ background: col(x.startedVia) }} aria-hidden="true" /> {nm(x.startedVia)}</td>
+                            <td><span className="dot" style={{ background: col(x.channel) }} aria-hidden="true" /> {nm(x.channel)}</td>
+                            <td className="r">{x.minutesBefore} min</td>
+                            <td>{x.codes.length ? x.codes.join(", ") : <span className="muted">–</span>}</td>
+                            {lm.withCommissionData && <td className="r">{x.commission === null ? <span className="muted">–</span> : kr(x.commission)}</td>}
+                          </tr>
+                          {isOpen && o && (
+                            <tr className="tlrow">
+                              <td colSpan={cols}>
+                                <Timeline o={o} src={srcOf(o, fill)} tl={tls[o.id]} credit={[...(A.credOf.get(o.id) ?? [])].sort((a, b) => b[1] - a[1]).map(([c, w]) => nm(c) + (w < 0.999 ? " " + pct(w) : "")).join(", ")} tz={data.shop.timezone} col={col} nm={nm} />
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {lm.rows.length > 12 && (
+                <p className="small muted" style={{ marginTop: 8 }}>
+                  {lmAll ? `Viser alle ${lm.rows.length}. ` : `Viser 12 af ${lm.rows.length}. `}
+                  <button type="button" className="linkbtn" onClick={() => setLmAll((v) => !v)}>{lmAll ? "Vis færre" : "Vis alle"}</button>
+                  {!shared && <> · <a href={"/api/export?" + new URLSearchParams({ shop: data.shop.id, dage: String(period.days), kind: "lastminute", ...(data.includeTest ? { test: "1" } : {}) })} download>Hent som CSV</a></>}
+                </p>
+              )}
+              {!lm.withCommissionData && !shared && (
+                <p className="small muted" style={{ marginTop: 8 }}>
+                  Upload provisionsfiler under <a href={"/provision?" + new URLSearchParams({ shop: data.shop.id })}>Provision</a> for at se, hvad ordrerne har kostet.
+                </p>
+              )}
+            </>;
+          })()}
         </section>
 
         <footer className="foot">

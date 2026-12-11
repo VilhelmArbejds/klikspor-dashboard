@@ -26,7 +26,50 @@ export interface OverlapReport {
   lastMinuteByChannel: { channel: string; orders: number; net: number; commission: number }[];
 }
 
-const LAST_MINUTE = 30 * 60_000;
+export const LAST_MINUTE_MIN = 30;
+const LAST_MINUTE = LAST_MINUTE_MIN * 60_000;
+
+export type LastMinute = OverlapReport["lastMinute"][number];
+export type LastMinuteByChannel = OverlapReport["lastMinuteByChannel"][number];
+
+/**
+ * Parasitisk attribution: rejsen startede via en anden (ikke-direkte, ikke-affiliate) kanal mere end 30 min før købet,
+ * og det sidste besøg var et affiliate-klik højst 30 min før købet. Kun ordrer med Klikspors eget spor.
+ */
+export function lastMinuteFrom(reports: OrderReport[], commissionByOrder: Map<string, number> = new Map()): { rows: LastMinute[]; byChannel: LastMinuteByChannel[] } {
+  const rows: LastMinute[] = [];
+  const lm = new Map<string, LastMinuteByChannel>();
+  for (const r of reports) {
+    if (!r.linked || r.journey.length < 2) continue;
+    const last = r.journey[r.journey.length - 1];
+    if (!isAff(last.channel.id)) continue;
+    const before = r.created_at.getTime() - last.at.getTime();
+    if (before > LAST_MINUTE) continue;
+    const start = r.journey.find((t) => t.channel.id !== "direct" && !isAff(t.channel.id) && r.created_at.getTime() - t.at.getTime() > LAST_MINUTE);
+    if (!start) continue;
+    const commission = commissionByOrder.get(r.order_id) ?? null;
+    rows.push({
+      order: { order_id: r.order_id, order_name: r.order_name, created_at: r.created_at.toISOString(), net: r.net_ex_vat },
+      channel: last.channel.id, startedVia: start.channel.id, minutesBefore: Math.round(before / 60_000), codes: r.discount_codes, commission,
+    });
+    const e = lm.get(last.channel.id) ?? { channel: last.channel.id, orders: 0, net: 0, commission: 0 };
+    e.orders++; e.net += r.net_ex_vat; e.commission += commission ?? 0;
+    lm.set(last.channel.id, e);
+  }
+  rows.sort((a, b) => b.order.created_at.localeCompare(a.order.created_at));
+  return { rows, byChannel: [...lm.values()].sort((a, b) => b.net - a.net) };
+}
+
+/** Provision pr. ordre fra uploadede filer (afviste tæller ikke). Tåler at tabellen mangler. */
+export async function commissionByOrder(db: Db, shopId: string): Promise<Map<string, number>> {
+  const rows = await db
+    .query<{ order_id: string; commission: string }>(
+      "select order_id, sum(commission) as commission from ks.commissions where shop_id = $1 and order_id is not null and status <> 'afvist' group by order_id",
+      [shopId],
+    )
+    .catch(() => []);
+  return new Map(rows.map((r) => [r.order_id, Number(r.commission ?? 0)]));
+}
 const channelOfNetwork = (n: string) => NETWORKS.find((x) => x.id === n)?.channel ?? "aff_other";
 const isAff = (id: string) => CHANNELS[id as keyof typeof CHANNELS]?.group === "affiliate";
 const lastNonDirect = (j: JourneyTouch[]) => [...j].reverse().find((t) => t.channel.id !== "direct")?.channel.id ?? "direct";
@@ -127,29 +170,12 @@ export async function overlapReport(db: Db, shop: Shop, from: Date, to: Date): P
     }
   }
 
-  // 4. Affiliate-klik lige før købet efter en rejse, der startede et andet sted (kræver ikke upload).
-  const commissionByOrder = new Map<string, number>();
-  for (const c of matched) commissionByOrder.set(c.order_id!, (commissionByOrder.get(c.order_id!) ?? 0) + Number(c.commission ?? 0));
-  const lm = new Map<string, OverlapReport["lastMinuteByChannel"][number]>();
-  for (const r of reports) {
-    if (!r.linked || r.journey.length < 2) continue;
-    const last = r.journey[r.journey.length - 1];
-    if (!isAff(last.channel.id)) continue;
-    const before = r.created_at.getTime() - last.at.getTime();
-    if (before > LAST_MINUTE) continue;
-    const start = r.journey.find((t) => t.channel.id !== "direct" && !isAff(t.channel.id) && r.created_at.getTime() - t.at.getTime() > LAST_MINUTE);
-    if (!start) continue;
-    const commission = commissionByOrder.get(r.order_id) ?? null;
-    out.lastMinute.push({
-      order: { order_id: r.order_id, order_name: r.order_name, created_at: r.created_at.toISOString(), net: r.net_ex_vat },
-      channel: last.channel.id, startedVia: start.channel.id, minutesBefore: Math.round(before / 60_000), codes: r.discount_codes, commission,
-    });
-    const e = lm.get(last.channel.id) ?? { channel: last.channel.id, orders: 0, net: 0, commission: 0 };
-    e.orders++; e.net += r.net_ex_vat; e.commission += commission ?? 0;
-    lm.set(last.channel.id, e);
-  }
-  out.lastMinuteByChannel = [...lm.values()].sort((a, b) => b.net - a.net);
+  // 4. Affiliate-klik lige før købet (vises på dashboardet; beregnes også her til CSV og tests).
+  const cbo = new Map<string, number>();
+  for (const c of matched) if (c.status !== "afvist") cbo.set(c.order_id!, (cbo.get(c.order_id!) ?? 0) + Number(c.commission ?? 0));
+  const lmr = lastMinuteFrom(reports, cbo);
+  out.lastMinute = lmr.rows; out.lastMinuteByChannel = lmr.byChannel;
   const byDate = (a: { order: OrderRef }, b: { order: OrderRef }) => b.order.created_at.localeCompare(a.order.created_at);
-  out.double.sort(byDate); out.refunded.sort(byDate); out.otherLast.sort(byDate); out.lastMinute.sort(byDate);
+  out.double.sort(byDate); out.refunded.sort(byDate); out.otherLast.sort(byDate);
   return out;
 }

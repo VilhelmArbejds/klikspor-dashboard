@@ -6,7 +6,7 @@ import { periodRange } from "@/lib/dashboard";
 import { attribute, MODELS, MODEL_IDS } from "@/lib/attribution";
 import { CHANNELS } from "@/lib/channels";
 import type { Shop } from "@/lib/collect";
-import { overlapReport } from "@/lib/overlap";
+import { overlapReport, lastMinuteFrom, commissionByOrder } from "@/lib/overlap";
 import { networkName } from "@/lib/commissions";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ const cell = (v: unknown) => {
 const toCsv = (rows: unknown[][]) => "﻿" + rows.map((r) => r.map(cell).join(";")).join("\r\n") + "\r\n";
 const name = (id: string) => CHANNELS[id as keyof typeof CHANNELS]?.name ?? id;
 
-/** GET /api/export?shop=…&dage=30&kind=orders|channels — kræver login og adgang til shoppen. */
+/** GET /api/export?shop=…&dage=30&kind=orders|channels|provision|lastminute — kræver login og adgang til shoppen. */
 export async function GET(req: Request) {
   const u = new URL(req.url);
   const user = await currentUser();
@@ -30,7 +30,7 @@ export async function GET(req: Request) {
   if (allowed !== "all" && !allowed.includes(shopId)) return new Response("Ingen adgang", { status: 403 });
   const [shop] = await d.query<Shop>("select * from ks.shops where id = $1", [shopId]);
   if (!shop) return new Response("Ukendt shop", { status: 404 });
-  const kind = (["channels", "provision"] as const).find((k) => k === u.searchParams.get("kind")) ?? "orders";
+  const kind = (["channels", "provision", "lastminute"] as const).find((k) => k === u.searchParams.get("kind")) ?? "orders";
   const days = [7, 30, 90, 365].includes(Number(u.searchParams.get("dage"))) ? Number(u.searchParams.get("dage")) : 30;
   if (kind === "provision") {
     const local = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: shop.timezone });
@@ -40,7 +40,6 @@ export async function GET(req: Request) {
     for (const x of rep.double) for (const c of x.claims) rows.push(["Betalt to gange", x.order.order_name, date(x.order.created_at), networkName(c.network), c.partner ?? "", c.status, c.commission, x.overpaid, x.claims.map((y) => networkName(y.network)).join(" + ")]);
     for (const x of rep.refunded) rows.push(["Returneret/annulleret", x.order.order_name, date(x.order.created_at), networkName(x.claim.network), x.claim.partner ?? "", x.claim.status, x.claim.commission, x.lost, `${Math.round(x.returnedShare * 100)} % returneret${x.cancelled ? ", annulleret" : ""}`]);
     for (const x of rep.otherLast) rows.push(["Anden kanal sidst", x.order.order_name, date(x.order.created_at), networkName(x.claim.network), x.claim.partner ?? "", x.claim.status, x.claim.commission, x.claim.commission, `Sidste kilde: ${name(x.last)}; netværket ${x.inJourney ? "med i rejsen" : "ikke set"} (${x.via} spor)`]);
-    for (const x of rep.lastMinute) rows.push(["Affiliate-klik lige før køb", x.order.order_name, date(x.order.created_at), name(x.channel), "", "", x.commission ?? "", "", `Startede via ${name(x.startedVia)}, klik ${x.minutesBefore} min før køb${x.codes.length ? ", rabatkode " + x.codes.join(", ") : ""}`]);
     for (const x of rep.unmatched) rows.push(["Ukendt ordre-id", x.order_ref, date(x.claimed_at), networkName(x.network), "", x.status, x.commission, x.commission, "Shopify kender ikke ordren"]);
     return new Response(toCsv(rows), {
       headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="klikspor-${shop.id}-provision-${days}d.csv"`, "cache-control": "private, no-store" },
@@ -49,6 +48,14 @@ export async function GET(req: Request) {
   const { from, to, fromDay, today } = periodRange(shop.timezone, days);
   const reports = await orderReports(d, shop, from, to, { includeTest: user.role === "admin" && u.searchParams.get("test") === "1" });
   const local = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeStyle: "short", timeZone: shop.timezone });
+  if (kind === "lastminute") {
+    const lm = lastMinuteFrom(reports, await commissionByOrder(d, shop.id));
+    const rows: unknown[][] = [["Ordre", "Tid", "Netto ekskl. moms (DKK)", "Kunden kom via", "Affiliate", "Minutter fra klik til køb", "Rabatkoder", "Provision (DKK)"]];
+    for (const x of lm.rows) rows.push([x.order.order_name, local.format(new Date(x.order.created_at)), x.order.net, name(x.startedVia), name(x.channel), x.minutesBefore, x.codes.join(", "), x.commission ?? ""]);
+    return new Response(toCsv(rows), {
+      headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="klikspor-${shop.id}-affiliate-klik-foer-koeb-${fromDay}_${today}.csv"`, "cache-control": "private, no-store" },
+    });
+  }
 
   // Samme valg som dashboardets standard: delvist spor (Shopifys første og sidste besøg) bruges, når der ikke er fuldt spor.
   const trail = (r: (typeof reports)[number]) => (r.linked ? r.journey : r.shopify);

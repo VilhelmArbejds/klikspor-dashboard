@@ -3,6 +3,7 @@ import { testDb } from "./pg";
 import { parseAmount, parseCsv, parseDate } from "@/lib/csv";
 import { detectColumns, normStatus, parseCommissionCsv, storeCommissions, rematchCommissions } from "@/lib/commissions";
 import { overlapReport } from "@/lib/overlap";
+import { dashboardData } from "@/lib/dashboard";
 import { recordLink, type Shop } from "@/lib/collect";
 import type { Db } from "@/lib/db";
 
@@ -65,6 +66,13 @@ describe("overlap-rapport", () => {
     expect(rep.totals).toMatchObject({ overpaid: 50, refunded: 20, otherLast: 40, unmatched: 2 });
     expect(rep.lastMinute.map((x) => [x.order.order_name, x.channel, x.startedVia, x.minutesBefore, x.codes, x.commission]))
       .toEqual([["#1003", "aff_partnerads", "google_ads", 5, ["KUPON10"], 30]]);
+  });
+
+  it("dashboardet viser samme affiliate-klik lige før købet med provision", async () => {
+    const d = await dashboardData(db, { ...shop, name: "Test" }, 7, false, [{ id: "osterreich", name: "Test" }]);
+    expect(d.lastMinute.withCommissionData).toBe(true);
+    expect(d.lastMinute.rows.map((x) => [x.order.order_name, x.channel, x.startedVia, x.commission])).toEqual([["#1003", "aff_partnerads", "google_ads", 30]]);
+    expect(d.lastMinute.byChannel).toEqual([{ channel: "aff_partnerads", orders: 1, net: 800, commission: 30 }]);
   });
 
   it("ny upload erstatter samme ordre; senere ordrer kobles ved genmatch", async () => {
